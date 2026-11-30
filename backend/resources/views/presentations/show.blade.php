@@ -637,36 +637,83 @@
                                 @endif
 
                                 {{-- Panel / Supervisors --}}
-                                <div class="space-y-1 pt-1">
-                                    <div class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Panel / Supervisors</div>
-                                    <div class="flex flex-wrap gap-1">
-                                        @if($todayPms->count() > 0)
-                                            @foreach($todayPms as $pm)
-                                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-purple-50 border border-purple-200/70 text-purple-800 text-[10px] font-bold">
-                                                    <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
-                                                    <span class="truncate max-w-[150px]">{{ $pm->user?->name ?? 'Panel Member' }}</span>
-                                                </span>
-                                            @endforeach
-                                        @elseif($pres->thesis?->assignments?->count() > 0)
-                                            @foreach($pres->thesis->assignments as $assign)
-                                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-blue-50 border border-blue-200/70 text-blue-800 text-[10px] font-bold">
-                                                    <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
-                                                    <span class="truncate max-w-[150px]">{{ $assign->supervisor?->user?->name ?? 'Supervisor' }}</span>
-                                                </span>
-                                            @endforeach
-                                        @elseif(!empty($todayDisplayPanel))
-                                            @foreach(explode(',', $todayDisplayPanel) as $p)
-                                                @if(trim($p))
-                                                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200/70 text-emerald-800 text-[10px] font-bold">
-                                                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                                                        <span class="truncate max-w-[150px]">{{ trim($p) }}</span>
+                                @php
+                                    $todayGradedEvals = $todayDefEvent
+                                        ? $todayDefEvent->evaluations->filter(fn($e) => $e->submitted_at !== null || $e->verdict !== null || data_get($e->score, 'total') !== null)->values()
+                                        : collect();
+                                    $todayGradedUserIds = $todayGradedEvals->pluck('evaluator_id')->filter()->all();
+                                    $canSeeGradedBy = Auth::user()->hasAnyRole(['Admin', 'Director', 'Program Coordinator']);
+                                @endphp
+                                <div class="space-y-2.5 pt-1">
+                                    <div class="space-y-1">
+                                        <div class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Panel / Supervisors</div>
+                                        <div class="flex flex-wrap gap-1">
+                                            @if($todayPms->count() > 0)
+                                                @foreach($todayPms as $pm)
+                                                    @php
+                                                        $pmHasGraded = $canSeeGradedBy && in_array($pm->user_id, $todayGradedUserIds, true);
+                                                    @endphp
+                                                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10px] font-bold {{ $pmHasGraded ? 'bg-emerald-50 border border-emerald-200 text-emerald-800' : 'bg-purple-50 border border-purple-200/70 text-purple-800' }}"
+                                                          title="{{ $pmHasGraded ? 'Submitted grade' : 'Panel member' }}">
+                                                        <span class="w-1.5 h-1.5 rounded-full {{ $pmHasGraded ? 'bg-emerald-500' : 'bg-purple-500' }}"></span>
+                                                        <span class="truncate max-w-[150px]">{{ $pm->user?->name ?? 'Panel Member' }}</span>
                                                     </span>
-                                                @endif
-                                            @endforeach
-                                        @else
-                                            <span class="text-[10px] font-bold text-slate-400 uppercase">Unassigned</span>
-                                        @endif
+                                                @endforeach
+                                            @elseif($pres->thesis?->assignments?->count() > 0)
+                                                @foreach($pres->thesis->assignments as $assign)
+                                                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-blue-50 border border-blue-200/70 text-blue-800 text-[10px] font-bold">
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+                                                        <span class="truncate max-w-[150px]">{{ $assign->supervisor?->user?->name ?? 'Supervisor' }}</span>
+                                                    </span>
+                                                @endforeach
+                                            @elseif(!empty($todayDisplayPanel))
+                                                @foreach(explode(',', $todayDisplayPanel) as $p)
+                                                    @if(trim($p))
+                                                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200/70 text-emerald-800 text-[10px] font-bold">
+                                                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                                            <span class="truncate max-w-[150px]">{{ trim($p) }}</span>
+                                                        </span>
+                                                    @endif
+                                                @endforeach
+                                            @else
+                                                <span class="text-[10px] font-bold text-slate-400 uppercase">Unassigned</span>
+                                            @endif
+                                        </div>
                                     </div>
+
+                                    @if($canSeeGradedBy && $todayGradedEvals->isNotEmpty())
+                                        <div class="p-2.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-1.5">
+                                            <div class="flex items-center justify-between text-[10px] font-black text-emerald-800 uppercase tracking-widest">
+                                                <span>Graded By ({{ $todayGradedEvals->count() }})</span>
+                                                <span class="text-[9px] font-bold text-emerald-600 normal-case tracking-normal">Click to inspect</span>
+                                            </div>
+                                            <div class="flex flex-wrap gap-1.5">
+                                                @foreach($todayGradedEvals as $gEval)
+                                                    @php
+                                                        $gScore = data_get($gEval->score, 'total');
+                                                        $gVerdict = strtolower($gEval->verdict ?? '');
+                                                        $gIsFail = ($gVerdict === 'fail') || ($gScore !== null && $template->slug === 'internal_defence' && (int) $gScore < 50);
+                                                        $gBadge = $gScore !== null
+                                                            ? ((int) $gScore . '/100')
+                                                            : ($gVerdict ? strtoupper($gVerdict) : 'Graded');
+                                                    @endphp
+                                                    <a href="{{ route('evaluations.show', $gEval->id) }}"
+                                                       title="View evaluation by {{ $gEval->evaluator?->name ?? 'Examiner' }}"
+                                                       class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all hover:shadow-xs {{ $gIsFail ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200' : 'bg-white hover:bg-emerald-100/70 text-emerald-900 border-emerald-200' }}">
+                                                        <svg class="w-2.5 h-2.5 shrink-0 {{ $gIsFail ? 'text-rose-600' : 'text-emerald-600' }}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
+                                                            @if($gIsFail)
+                                                                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                                                            @else
+                                                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/>
+                                                            @endif
+                                                        </svg>
+                                                        <span class="truncate max-w-[130px]">{{ $gEval->evaluator?->name ?? 'Examiner' }}</span>
+                                                        <span class="px-1 py-0.2 rounded text-[9px] font-black {{ $gIsFail ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-800' }}">{{ $gBadge }}</span>
+                                                    </a>
+                                                @endforeach
+                                            </div>
+                                        </div>
+                                    @endif
                                 </div>
                             </div>
 
@@ -938,6 +985,32 @@
                                 <div class="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-0.5">Research Topic</div>
                                 <p class="text-xs font-bold text-slate-800 leading-snug line-clamp-2">"{{ $topic }}"</p>
                             </div>
+
+                            @php
+                                $mobGradedEvals = $tableDefEvent
+                                    ? $tableDefEvent->evaluations->filter(fn($e) => $e->submitted_at !== null || $e->verdict !== null || data_get($e->score, 'total') !== null)->values()
+                                    : collect();
+                            @endphp
+                            @if(Auth::user()->hasAnyRole(['Admin', 'Director', 'Program Coordinator']) && $mobGradedEvals->isNotEmpty())
+                                <div class="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 space-y-1">
+                                    <div class="text-[9px] font-black uppercase tracking-wider text-emerald-800">Graded By ({{ $mobGradedEvals->count() }})</div>
+                                    <div class="flex flex-wrap gap-1">
+                                        @foreach($mobGradedEvals as $gEval)
+                                            @php
+                                                $gScore = data_get($gEval->score, 'total');
+                                                $gVerdict = strtolower($gEval->verdict ?? '');
+                                                $gIsFail = ($gVerdict === 'fail') || ($gScore !== null && $template->slug === 'internal_defence' && (int) $gScore < 50);
+                                                $gBadge = $gScore !== null ? ((int) $gScore . '/100') : ($gVerdict ? strtoupper($gVerdict) : 'Graded');
+                                            @endphp
+                                            <a href="{{ route('evaluations.show', $gEval->id) }}"
+                                               class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border {{ $gIsFail ? 'bg-rose-50 text-rose-800 border-rose-200' : 'bg-white text-emerald-900 border-emerald-200' }}">
+                                                <span class="truncate max-w-[130px]">{{ $gEval->evaluator?->name ?? 'Examiner' }}</span>
+                                                <span class="text-[9px] font-black">({{ $gBadge }})</span>
+                                            </a>
+                                        @endforeach
+                                    </div>
+                                </div>
+                            @endif
 
                             <div class="pt-3 border-t border-slate-100 space-y-2">
                                 {{-- Primary Row: Doc on left, Score & Zoom on right --}}
@@ -1321,6 +1394,32 @@
                                                 @endforeach
                                             @else
                                                 <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 text-[10px] font-bold uppercase tracking-wider">Unassigned</span>
+                                            @endif
+                                            @php
+                                                $tableGradedEvals = $tableDefEvent
+                                                    ? $tableDefEvent->evaluations->filter(fn($e) => $e->submitted_at !== null || $e->verdict !== null || data_get($e->score, 'total') !== null)->values()
+                                                    : collect();
+                                            @endphp
+                                            @if(Auth::user()->hasAnyRole(['Admin', 'Director', 'Program Coordinator']) && $tableGradedEvals->isNotEmpty())
+                                                <div class="pt-1.5 mt-1 border-t border-slate-100 space-y-1">
+                                                    <div class="text-[9px] font-black uppercase tracking-wider text-emerald-700">Graded By ({{ $tableGradedEvals->count() }})</div>
+                                                    <div class="flex flex-wrap gap-1">
+                                                        @foreach($tableGradedEvals as $gEval)
+                                                            @php
+                                                                $gScore = data_get($gEval->score, 'total');
+                                                                $gVerdict = strtolower($gEval->verdict ?? '');
+                                                                $gIsFail = ($gVerdict === 'fail') || ($gScore !== null && $template->slug === 'internal_defence' && (int) $gScore < 50);
+                                                                $gBadge = $gScore !== null ? ((int) $gScore . '/100') : ($gVerdict ? strtoupper($gVerdict) : 'Graded');
+                                                            @endphp
+                                                            <a href="{{ route('evaluations.show', $gEval->id) }}"
+                                                               title="View evaluation by {{ $gEval->evaluator?->name ?? 'Examiner' }}"
+                                                               class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border {{ $gIsFail ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200' }}">
+                                                                <span class="truncate max-w-[130px]">{{ $gEval->evaluator?->name ?? 'Examiner' }}</span>
+                                                                <span class="text-[9px] font-black">({{ $gBadge }})</span>
+                                                            </a>
+                                                        @endforeach
+                                                    </div>
+                                                </div>
                                             @endif
                                         </div>
                                     </td>

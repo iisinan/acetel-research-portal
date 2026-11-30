@@ -29,7 +29,7 @@ class PresentationController extends Controller
                 'thesis.student.user',
                 'thesis.student.program',
                 'thesis.student.level',
-                'thesis.assignments.supervisor.user', 'thesis.defenceEvents.panelMembers.user', 'thesis.defenceEvents.evaluations',
+                'thesis.assignments.supervisor.user', 'thesis.defenceEvents.panelMembers.user', 'thesis.defenceEvents.evaluations.evaluator',
                 'submissions' => fn($q) => $q->latest()
             ])
             ->orderBy('defence_date', 'asc')
@@ -98,7 +98,7 @@ class PresentationController extends Controller
         if ($missingEventFound) {
             $allScheduled->load([
                 'thesis.defenceEvents.panelMembers.user',
-                'thesis.defenceEvents.evaluations',
+                'thesis.defenceEvents.evaluations.evaluator',
             ]);
         }
 

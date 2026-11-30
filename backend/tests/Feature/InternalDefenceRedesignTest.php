@@ -560,4 +560,63 @@ class InternalDefenceRedesignTest extends TestCase
         );
         $this->assertStringContainsString('No Internal Examiner Yet', $res5->json('html'));
     }
+
+    #[Test]
+    public function admin_sees_examiners_who_graded_student_on_live_presentation_card(): void
+    {
+        Notification::fake();
+        Mail::fake();
+
+        [$studentUser, , $thesis, $milestone, $internalTpl] = $this->createCandidateAtInternalDefence($this->progA, 'GradedCard');
+        $milestone->update([
+            'defence_date' => now()->format('Y-m-d'),
+            'defence_time' => '10:00:00',
+        ]);
+        $internalTpl->update([
+            'metadata' => array_merge($internalTpl->metadata ?? [], ['schedule_approved' => true]),
+        ]);
+
+        $event = DefenceEvent::create([
+            'thesis_project_id' => $thesis->id,
+            'type' => 'internal',
+            'schedule_start' => now()->setHour(10),
+            'schedule_end' => now()->setHour(11),
+        ]);
+
+        $ex1 = User::factory()->create(['name' => 'Prof. Examiner One', 'is_active' => true]);
+        $ex1->assignRole('Internal Examiner');
+        $ex2 = User::factory()->create(['name' => 'Dr. Examiner Two', 'is_active' => true]);
+        $ex2->assignRole('Supervisor');
+
+        $ev1 = \App\Models\Evaluation::create([
+            'defence_event_id' => $event->id,
+            'evaluator_id' => $ex1->id,
+            'score' => ['total' => 62, 'verdict' => 'pass'],
+            'recommendation' => 'pass',
+            'submitted_at' => now(),
+        ]);
+
+        $ev2 = \App\Models\Evaluation::create([
+            'defence_event_id' => $event->id,
+            'evaluator_id' => $ex2->id,
+            'score' => ['total' => 56, 'verdict' => 'pass'],
+            'recommendation' => 'pass',
+            'submitted_at' => now(),
+        ]);
+
+        $res = $this->actingAs($this->admin)->get(route('presentations.show', $internalTpl->id));
+        $res->assertOk();
+        $res->assertSee('Graded By (2)');
+        $res->assertSee('Prof. Examiner One');
+        $res->assertSee('62/100');
+        $res->assertSee('Dr. Examiner Two');
+        $res->assertSee('56/100');
+        $res->assertSee(route('evaluations.show', $ev1->id), false);
+        $res->assertSee(route('evaluations.show', $ev2->id), false);
+
+        // Candidate (Student) should not see individual grader names breakdown on the card
+        $studentRes = $this->actingAs($studentUser)->get(route('presentations.show', $internalTpl->id));
+        $studentRes->assertOk();
+        $studentRes->assertDontSee('Graded By (2)');
+    }
 }
