@@ -545,24 +545,32 @@
                                             <h4 class="text-sm font-black text-slate-900 group-hover:text-emerald-700 transition-colors leading-snug truncate">
                                                 {{ $studentName }}
                                             </h4>
-                                            @if($todayDefEvent && in_array($template->slug, ['proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence']))
+                                            @php
+                                                $todayAdminOverride = $pres->approvals['admin_grade_override']['verdict'] ?? null;
+                                            @endphp
+                                            @if($todayAdminOverride || ($todayDefEvent && in_array($template->slug, ['proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence'])))
                                                 @php
-                                                    $todayPassCount = $todayDefEvent->evaluations->where('verdict', 'pass')->count();
-                                                    $todayFailCount = $todayDefEvent->evaluations->where('verdict', 'fail')->count();
+                                                    $todayPassCount = $todayDefEvent ? $todayDefEvent->evaluations->where('verdict', 'pass')->count() : 0;
+                                                    $todayFailCount = $todayDefEvent ? $todayDefEvent->evaluations->where('verdict', 'fail')->count() : 0;
                                                     $todayTotal = $todayPassCount + $todayFailCount;
-                                                    $todayScores = $todayDefEvent->evaluations->map(fn($e) => data_get($e->score, 'total'))->filter(fn($v) => $v !== null);
+                                                    $todayScores = $todayDefEvent ? $todayDefEvent->evaluations->map(fn($e) => data_get($e->score, 'total'))->filter(fn($v) => $v !== null) : collect();
                                                     $todayAvgScore = $todayScores->isNotEmpty() ? (int) round($todayScores->avg()) : null;
                                                     $todayIsInternal = ($template->slug === 'internal_defence');
                                                     $todayIsProposal = ($template->slug === 'proposal_defence');
-                                                    $todayPassedOutcome = ($todayIsInternal && $todayAvgScore !== null)
-                                                        ? ($todayAvgScore >= 50)
-                                                        : ($todayPassCount >= $todayFailCount);
+                                                    $todayPassedOutcome = $todayAdminOverride
+                                                        ? ($todayAdminOverride === 'pass')
+                                                        : (($todayIsInternal && $todayAvgScore !== null)
+                                                            ? ($todayAvgScore >= 50)
+                                                            : ($todayPassCount >= $todayFailCount));
                                                 @endphp
-                                                @if($todayTotal > 0 || ($todayIsInternal && $todayAvgScore !== null))
+                                                @if($todayAdminOverride || $todayTotal > 0 || ($todayIsInternal && $todayAvgScore !== null))
                                                     @if($todayPassedOutcome)
-                                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300/80 shadow-2xs">
+                                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300/80 shadow-2xs"
+                                                              title="{{ $todayAdminOverride ? 'Overridden by Admin' . ($todayAvgScore !== null ? ' (Panel Avg: ' . $todayAvgScore . '/100)' : '') : '' }}">
                                                             <svg class="w-2.5 h-2.5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-                                                            @if($todayIsInternal && $todayAvgScore !== null)
+                                                            @if($todayAdminOverride)
+                                                                Pass (Override)
+                                                            @elseif($todayIsInternal && $todayAvgScore !== null)
                                                                 Pass ({{ $todayAvgScore }}/100)
                                                             @elseif($todayIsProposal)
                                                                 Accepted ({{ $todayPassCount }}/{{ $todayTotal }})
@@ -571,9 +579,12 @@
                                                             @endif
                                                         </span>
                                                     @else
-                                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300/80 shadow-2xs">
+                                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300/80 shadow-2xs"
+                                                              title="{{ $todayAdminOverride ? 'Overridden by Admin' . ($todayAvgScore !== null ? ' (Panel Avg: ' . $todayAvgScore . '/100)' : '') : '' }}">
                                                             <svg class="w-2.5 h-2.5 text-rose-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-                                                            @if($todayIsInternal && $todayAvgScore !== null)
+                                                            @if($todayAdminOverride)
+                                                                Fail (Override)
+                                                            @elseif($todayIsInternal && $todayAvgScore !== null)
                                                                 Fail ({{ $todayAvgScore }}/100)
                                                             @else
                                                                 Fail ({{ $todayFailCount }}/{{ $todayTotal }})
@@ -784,8 +795,9 @@
                                     </div>
                                 </div>
 
-                                {{-- Admin Management Toolbar: Reschedule, Cancel, End Slot --}}
+                                {{-- Admin Management Toolbar: Override Grade, Reschedule, Cancel, End Slot --}}
                                 @if(auth()->user()->hasRole('Admin') && $pres->status !== 'approved')
+                                    <x-admin-grade-override-controls :milestone="$pres" :student-name="$studentName" />
                                     @php
                                         $presIsGraded = ($todayDefEvent && $todayDefEvent->evaluations->isNotEmpty()) || app(\App\Services\MilestoneWorkflowService::class)->hasBeenGraded($pres);
                                     @endphp
@@ -1071,6 +1083,7 @@
 
                                 {{-- Admin Management Toolbar --}}
                                 @if(auth()->user()->hasRole('Admin') && $sm->status !== 'approved')
+                                    <x-admin-grade-override-controls :milestone="$sm" :student-name="$studentName" />
                                     @php
                                         $smIsGraded = ($tableDefEvent && $tableDefEvent->evaluations->isNotEmpty()) || app(\App\Services\MilestoneWorkflowService::class)->hasBeenGraded($sm);
                                     @endphp
@@ -1246,24 +1259,32 @@
                                                             Approved
                                                         </span>
                                                     @endif
-                                                    @if($tableDefEvent && in_array($template->slug, ['proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence']))
+                                                    @php
+                                                        $rowAdminOverride = $sm->approvals['admin_grade_override']['verdict'] ?? null;
+                                                    @endphp
+                                                    @if($rowAdminOverride || ($tableDefEvent && in_array($template->slug, ['proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence'])))
                                                         @php
-                                                            $rowPassCount = $tableDefEvent->evaluations->where('verdict', 'pass')->count();
-                                                            $rowFailCount = $tableDefEvent->evaluations->where('verdict', 'fail')->count();
+                                                            $rowPassCount = $tableDefEvent ? $tableDefEvent->evaluations->where('verdict', 'pass')->count() : 0;
+                                                            $rowFailCount = $tableDefEvent ? $tableDefEvent->evaluations->where('verdict', 'fail')->count() : 0;
                                                             $rowTotal = $rowPassCount + $rowFailCount;
-                                                            $rowScores = $tableDefEvent->evaluations->map(fn($e) => data_get($e->score, 'total'))->filter(fn($v) => $v !== null);
+                                                            $rowScores = $tableDefEvent ? $tableDefEvent->evaluations->map(fn($e) => data_get($e->score, 'total'))->filter(fn($v) => $v !== null) : collect();
                                                             $rowAvgScore = $rowScores->isNotEmpty() ? (int) round($rowScores->avg()) : null;
                                                             $rowIsInternal = ($template->slug === 'internal_defence');
                                                             $rowIsProposal = ($template->slug === 'proposal_defence');
-                                                            $rowPassedOutcome = ($rowIsInternal && $rowAvgScore !== null)
-                                                                ? ($rowAvgScore >= 50)
-                                                                : ($rowPassCount >= $rowFailCount);
+                                                            $rowPassedOutcome = $rowAdminOverride
+                                                                ? ($rowAdminOverride === 'pass')
+                                                                : (($rowIsInternal && $rowAvgScore !== null)
+                                                                    ? ($rowAvgScore >= 50)
+                                                                    : ($rowPassCount >= $rowFailCount));
                                                         @endphp
-                                                        @if($rowTotal > 0 || ($rowIsInternal && $rowAvgScore !== null))
+                                                        @if($rowAdminOverride || $rowTotal > 0 || ($rowIsInternal && $rowAvgScore !== null))
                                                             @if($rowPassedOutcome)
-                                                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300/80 shadow-2xs">
+                                                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300/80 shadow-2xs"
+                                                                      title="{{ $rowAdminOverride ? 'Overridden by Admin' . ($rowAvgScore !== null ? ' (Panel Avg: ' . $rowAvgScore . '/100)' : '') : '' }}">
                                                                     <svg class="w-2.5 h-2.5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-                                                                    @if($rowIsInternal && $rowAvgScore !== null)
+                                                                    @if($rowAdminOverride)
+                                                                        Pass (Override)
+                                                                    @elseif($rowIsInternal && $rowAvgScore !== null)
                                                                         Pass ({{ $rowAvgScore }}/100)
                                                                     @elseif($rowIsProposal)
                                                                         Accepted ({{ $rowPassCount }}/{{ $rowTotal }})
@@ -1272,9 +1293,12 @@
                                                                     @endif
                                                                 </span>
                                                             @else
-                                                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300/80 shadow-2xs">
+                                                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300/80 shadow-2xs"
+                                                                      title="{{ $rowAdminOverride ? 'Overridden by Admin' . ($rowAvgScore !== null ? ' (Panel Avg: ' . $rowAvgScore . '/100)' : '') : '' }}">
                                                                     <svg class="w-2.5 h-2.5 text-rose-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-                                                                    @if($rowIsInternal && $rowAvgScore !== null)
+                                                                    @if($rowAdminOverride)
+                                                                        Fail (Override)
+                                                                    @elseif($rowIsInternal && $rowAvgScore !== null)
                                                                         Fail ({{ $rowAvgScore }}/100)
                                                                     @else
                                                                         Fail ({{ $rowFailCount }}/{{ $rowTotal }})
@@ -1495,6 +1519,7 @@
                                             @endif
 
                                             @if(auth()->user()->hasRole('Admin') && $sm->status !== 'approved')
+                                                <x-admin-grade-override-controls :milestone="$sm" :student-name="$studentName" :compact="true" />
                                                 @php
                                                     $rowIsGraded = ($tableDefEvent && $tableDefEvent->evaluations->isNotEmpty()) || app(\App\Services\MilestoneWorkflowService::class)->hasBeenGraded($sm);
                                                 @endphp

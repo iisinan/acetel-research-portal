@@ -533,6 +533,78 @@ class MilestoneController extends Controller
     }
 
     /**
+     * Allow an Administrator to override (PASS / FAIL) or reset a student's milestone grade.
+     */
+    public function overrideGrade(Request $request, StudentMilestone $milestone)
+    {
+        $user = Auth::user();
+        if (!$user || !$user->hasRole('Admin')) {
+            abort(403, 'Institutional authority required. Only an Administrator can override student grades.');
+        }
+
+        if ($milestone->status === 'approved') {
+            $msg = 'This milestone has already been officially approved and cannot be overridden.';
+            return $request->expectsJson()
+                ? response()->json(['success' => false, 'message' => $msg], 422)
+                : back()->with('info', $msg);
+        }
+
+        $validated = $request->validate([
+            'verdict' => 'required|in:pass,fail,clear',
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        $studentName = $milestone->thesis?->student?->user?->name ?? 'Candidate';
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+
+        $verdict = $validated['verdict'];
+        if ($verdict === 'clear') {
+            unset($approvals['admin_grade_override']);
+            $message = "Admin grade override cleared for {$studentName}. Panel scores now govern the outcome.";
+        } else {
+            $approvals['admin_grade_override'] = [
+                'verdict' => $verdict,
+                'overridden_by' => $user->id,
+                'overridden_by_name' => $user->name,
+                'overridden_at' => now()->toDateTimeString(),
+                'reason' => $validated['reason'] ?? null,
+            ];
+            $verdictLabel = strtoupper($verdict);
+            $message = "Grade overridden to {$verdictLabel} by Admin for {$studentName}. Click End Slot / End Presentation to finalize.";
+        }
+
+        $milestone->update(['approvals' => $approvals]);
+
+        if ($milestone->thesis?->student?->user_id) {
+            \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $milestone->thesis->student->user_id);
+        }
+
+        \App\Models\AuditLog::create([
+            'user_id' => $user->id,
+            'action' => 'admin_grade_override',
+            'entity_type' => StudentMilestone::class,
+            'entity_id' => $milestone->id,
+            'metadata' => [
+                'student_name' => $studentName,
+                'milestone' => $milestone->template?->name,
+                'verdict' => $verdict,
+                'reason' => $validated['reason'] ?? null,
+            ],
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+        ]);
+
+        if ($request->expectsJson()) {
+            return response()->json(['success' => true, 'message' => $message]);
+        }
+
+        return back()->with('success', $message);
+    }
+
+    /**
      * Display the specified resource.
      */
     public function show(StudentMilestone $milestone)

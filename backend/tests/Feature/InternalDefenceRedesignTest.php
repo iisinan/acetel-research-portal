@@ -619,4 +619,119 @@ class InternalDefenceRedesignTest extends TestCase
         $studentRes->assertOk();
         $studentRes->assertDontSee('Graded By (2)');
     }
+
+    #[Test]
+    public function admin_can_override_student_grade_pass_or_fail_and_end_presentation_enforces_it(): void
+    {
+        Notification::fake();
+        Mail::fake();
+
+        [$studentUser, , $thesis, $milestone, $internalTpl] = $this->createCandidateAtInternalDefence($this->progA, 'OverrideTest');
+        $milestone->update([
+            'defence_date' => now()->format('Y-m-d'),
+            'defence_time' => '10:00:00',
+            'is_supervisor_approved' => true,
+        ]);
+        $internalTpl->update([
+            'metadata' => array_merge($internalTpl->metadata ?? [], ['schedule_approved' => true]),
+        ]);
+
+        \App\Models\Submission::create([
+            'student_milestone_id' => $milestone->id,
+            'submitted_by' => $studentUser->id,
+            'type' => 'manuscript',
+            'file_url' => 'submissions/test_manuscript.pdf',
+            'file_meta' => ['original_name' => 'manuscript.pdf'],
+            'version' => 1,
+        ]);
+
+        $supUser = User::factory()->create(['is_active' => true]);
+        $supUser->assignRole('Supervisor');
+        $supProf = SupervisorProfile::create(['user_id' => $supUser->id, 'active' => true]);
+        SupervisionAssignment::create([
+            'thesis_project_id' => $thesis->id,
+            'supervisor_profile_id' => $supProf->id,
+            'role' => 'primary',
+            'status' => 'active',
+        ]);
+
+        $milestone->update([
+            'approvals' => [
+                'supervisor_reviews' => [
+                    (string) $supUser->id => [
+                        'user_id' => $supUser->id,
+                        'supervisor_name' => $supUser->name,
+                        'decision' => 'approved',
+                        'reviewed_at' => now()->toDateTimeString(),
+                    ],
+                ],
+            ],
+        ]);
+
+        $event = DefenceEvent::create([
+            'thesis_project_id' => $thesis->id,
+            'type' => 'internal',
+            'schedule_start' => now()->setHour(10),
+            'schedule_end' => now()->setHour(11),
+        ]);
+
+        // Examiner gives a FAIL score (35/100)
+        $ex = User::factory()->create(['name' => 'Prof. Strict Examiner', 'is_active' => true]);
+        $ex->assignRole('Internal Examiner');
+        \App\Models\Evaluation::create([
+            'defence_event_id' => $event->id,
+            'evaluator_id' => $ex->id,
+            'score' => ['total' => 35, 'verdict' => 'fail'],
+            'recommendation' => 'fail',
+            'submitted_at' => now(),
+        ]);
+
+        $workflow = app(MilestoneWorkflowService::class);
+        $this->assertEquals('fail', $workflow->getAverageGradingOutcome($milestone->fresh()));
+
+        // Non-admin (Supervisor / Student) cannot override grade
+        $this->actingAs($supUser)
+            ->postJson(route('milestones.override_grade', $milestone->id), ['verdict' => 'pass'])
+            ->assertForbidden();
+
+        // Admin sees override buttons on live presentation card
+        $viewRes = $this->actingAs($this->admin)->get(route('presentations.show', $internalTpl->id));
+        $viewRes->assertOk();
+        $viewRes->assertSee('Admin Override:');
+        $viewRes->assertSee(route('milestones.override_grade', $milestone->id), false);
+
+        // 1. Admin overrides to PASS despite 35/100 panel grade
+        $this->actingAs($this->admin)
+            ->postJson(route('milestones.override_grade', $milestone->id), ['verdict' => 'pass'])
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $milestone->refresh();
+        $this->assertEquals('pass', $workflow->getAverageGradingOutcome($milestone));
+        $this->actingAs($this->admin)->get(route('presentations.show', $internalTpl->id))
+            ->assertSee('Pass (Override)');
+
+        // 2. Admin overrides to FAIL, then clears override back to panel score, then overrides to PASS and concludes
+        $this->actingAs($this->admin)
+            ->postJson(route('milestones.override_grade', $milestone->id), ['verdict' => 'fail'])
+            ->assertOk();
+        $this->assertEquals('fail', $workflow->getAverageGradingOutcome($milestone->fresh()));
+
+        $this->actingAs($this->admin)
+            ->postJson(route('milestones.override_grade', $milestone->id), ['verdict' => 'clear'])
+            ->assertOk();
+        $this->assertEquals('fail', $workflow->getAverageGradingOutcome($milestone->fresh()));
+
+        // Override to PASS and end presentation -> should conclude into Post-Defence Correction instead of failing
+        $this->actingAs($this->admin)
+            ->postJson(route('milestones.override_grade', $milestone->id), ['verdict' => 'pass'])
+            ->assertOk();
+
+        $this->actingAs($this->admin)
+            ->postJson(route('milestones.end_presentation', $milestone->id))
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $this->assertTrue($workflow->isPostDefencePhase($milestone->fresh()));
+    }
 }

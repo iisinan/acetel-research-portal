@@ -471,6 +471,19 @@ class MilestoneWorkflowService
     }
 
     /**
+     * Get any Administrator Pass/Fail grade override stored on this milestone.
+     */
+    public function getAdminGradeOverride(StudentMilestone $milestone): ?string
+    {
+        $approvals = $milestone->approvals;
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+        $verdict = strtolower((string) ($approvals['admin_grade_override']['verdict'] ?? ''));
+        return in_array($verdict, ['pass', 'fail'], true) ? $verdict : null;
+    }
+
+    /**
      * Has at least one examiner graded this student's presentation for the milestone?
      */
     public function hasBeenGraded(StudentMilestone $milestone): bool
@@ -478,6 +491,10 @@ class MilestoneWorkflowService
         $slug = $milestone->template?->slug;
         if ($slug === 'supervisors_assigned') {
             return false;
+        }
+
+        if ($this->getAdminGradeOverride($milestone) !== null) {
+            return true;
         }
 
         $type = $milestone->template?->defence_type ?? match($slug) {
@@ -1101,6 +1118,11 @@ class MilestoneWorkflowService
      */
     public function getAverageGradingOutcome(StudentMilestone $milestone): ?string
     {
+        $overrideVerdict = $this->getAdminGradeOverride($milestone);
+        if ($overrideVerdict !== null) {
+            return $overrideVerdict;
+        }
+
         if ($milestone->template?->slug === 'seminar_as_a_course') {
             $scoreDetails = $this->getSeminarAverageScoreDetails($milestone);
             if ($scoreDetails !== null) {
@@ -1175,6 +1197,10 @@ class MilestoneWorkflowService
         }
 
         $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+        unset($approvals['admin_grade_override']);
         $approvals[] = [
             'user_id' => auth()->id(),
             'role' => 'ExaminerPanel',
@@ -1291,7 +1317,8 @@ class MilestoneWorkflowService
             $approvals['presentation_concluded_by'],
             $approvals['post_defence_submission_id'],
             $approvals['post_defence_submitted_at'],
-            $approvals['internal_examiner_review']
+            $approvals['internal_examiner_review'],
+            $approvals['admin_grade_override']
         );
         $approvals[] = [
             'user_id' => auth()->id(),

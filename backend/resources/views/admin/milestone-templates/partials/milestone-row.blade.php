@@ -2914,31 +2914,43 @@
                                                                 @endif
                                                             </td>
                                                             <td class="px-4 py-3 text-xs font-bold">
-                                                                @if($avgScore !== null)
+                                                                @php
+                                                                    $semAdminOverride = $workflow->getAdminGradeOverride($sm);
+                                                                @endphp
+                                                                @if($semAdminOverride)
+                                                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider {{ $semAdminOverride === 'pass' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-rose-100 text-rose-800 border border-rose-200' }}">
+                                                                        {{ strtoupper($semAdminOverride) }} (Override)
+                                                                    </span>
+                                                                @elseif($avgScore !== null)
                                                                     <span class="text-emerald-600">{{ $avgScore }}</span>
                                                                 @else
                                                                     <span class="text-slate-400">-</span>
                                                                 @endif
+                                                                <x-admin-grade-override-controls :milestone="$sm" :student-name="$studentName" :compact="true" />
                                                             </td>
                                                             @else
                                                             <td class="px-4 py-3 text-xs">
-                                                                @if($gradingOutcome === 'pass')
+                                                                @php
+                                                                    $rowAdminOverride = $workflow->getAdminGradeOverride($sm);
+                                                                    $displayOutcome = $rowAdminOverride ?? $gradingOutcome;
+                                                                @endphp
+                                                                @if($displayOutcome === 'pass')
                                                                     <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200">
                                                                         <svg class="w-3 h-3 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-                                                                        <span>{{ $template->slug === 'proposal_defence' ? 'ACCEPTED' : 'PASS' }}</span>
-                                                                        @if($template->slug === 'internal_defence' && $avgScore !== null)
+                                                                        <span>{{ $rowAdminOverride ? 'PASS (OVERRIDE)' : ($template->slug === 'proposal_defence' ? 'ACCEPTED' : 'PASS') }}</span>
+                                                                        @if(!$rowAdminOverride && $template->slug === 'internal_defence' && $avgScore !== null)
                                                                             <span class="text-[10px] text-emerald-700 font-bold ml-1">({{ $avgScore }}/100)</span>
-                                                                        @else
+                                                                        @elseif(!$rowAdminOverride && ($passCount + $failCount) > 0)
                                                                             <span class="text-[10px] text-emerald-700 font-bold ml-1">({{ $passCount }}/{{ $passCount + $failCount }})</span>
                                                                         @endif
                                                                     </span>
-                                                                @elseif($gradingOutcome === 'fail')
+                                                                @elseif($displayOutcome === 'fail')
                                                                     <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
                                                                         <svg class="w-3 h-3 text-rose-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-                                                                        <span>FAIL</span>
-                                                                        @if($template->slug === 'internal_defence' && $avgScore !== null)
+                                                                        <span>{{ $rowAdminOverride ? 'FAIL (OVERRIDE)' : 'FAIL' }}</span>
+                                                                        @if(!$rowAdminOverride && $template->slug === 'internal_defence' && $avgScore !== null)
                                                                             <span class="text-[10px] text-rose-700 font-bold ml-1">({{ $avgScore }}/100)</span>
-                                                                        @else
+                                                                        @elseif(!$rowAdminOverride && ($passCount + $failCount) > 0)
                                                                             <span class="text-[10px] text-rose-700 font-bold ml-1">({{ $failCount }}/{{ $passCount + $failCount }})</span>
                                                                         @endif
                                                                     </span>
@@ -2947,6 +2959,7 @@
                                                                         Awaiting Grade
                                                                     </span>
                                                                 @endif
+                                                                <x-admin-grade-override-controls :milestone="$sm" :student-name="$studentName" :compact="true" />
                                                             </td>
                                                             @endif
                                                             @endif
