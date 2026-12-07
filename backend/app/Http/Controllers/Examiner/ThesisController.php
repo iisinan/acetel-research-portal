@@ -50,7 +50,7 @@ class ThesisController extends Controller
         $internalPendingReviews = !empty($thesisIds)
             ? StudentMilestone::whereIn('thesis_project_id', $thesisIds)
                 ->where('status', '!=', 'approved')
-                ->whereHas('template', fn($q) => $q->where('slug', 'internal_defence')->orWhere('order', 6))
+                ->whereHas('template', fn($q) => $q->whereIn('slug', ['internal_defence', 'viva'])->orWhereIn('order', [6, 7]))
                 ->with(['thesis.student.user', 'template', 'submissions'])
                 ->get()
                 ->filter(fn($m) => $workflowService->isPostDefencePhase($m) && $workflowService->hasPostDefenceSubmission($m))

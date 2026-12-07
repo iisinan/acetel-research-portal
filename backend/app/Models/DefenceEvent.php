@@ -350,6 +350,12 @@ class DefenceEvent extends Model
                             $tq->whereHas('internalExaminer', fn($eq) => $eq->where('user_id', $user->id))
                                 ->orWhereHas('examinerAssignments', fn($eq) => $eq->where('examiner_id', $user->id)->where('type', 'internal_examiner'));
                         });
+                })->orWhere(function ($vq) use ($user) {
+                    $vq->whereIn('type', ['external', 'external_defence', 'viva'])
+                        ->whereHas('thesis', function ($tq) use ($user) {
+                            $tq->whereHas('externalExaminer', fn($eq) => $eq->where('user_id', $user->id))
+                                ->orWhereHas('examinerAssignments', fn($eq) => $eq->where('examiner_id', $user->id)->where('type', 'external_examiner'));
+                        });
                 });
             })
             ->whereDoesntHave('evaluations', function ($q) use ($user) {
@@ -382,7 +388,7 @@ class DefenceEvent extends Model
                 }
 
                 if (in_array($event->type, ['external', 'external_defence', 'viva'], true)) {
-                    if (!$milestone || empty($milestone->defence_date) || $milestone->status === 'approved') {
+                    if (!$milestone || empty($milestone->defence_date) || $milestone->status === 'approved' || $workflowService->isPostDefencePhase($milestone) || $milestone->viva_final_upload_unlocked) {
                         return false;
                     }
                     return $event->hasPresentationEnded($milestone);

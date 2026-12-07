@@ -138,24 +138,9 @@ class MilestoneExemptionAndMigrationTest extends TestCase
             '902'
         );
 
-        // HTTP Registration with PR1 NOT completed yet -> PR1 becomes in_progress, PR2 is skipped
-        $response = $this->post('/register', [
-            'name' => 'MSc Candidate',
-            'email' => 'msc.candidate@example.com',
-            'password' => 'Password123!',
-            'password_confirmation' => 'Password123!',
-            'matric_number' => 'ACE2519002',
-            'program_id' => $mscAi->id,
-            'phone_number' => '08012345678',
-            'gender' => 'Male',
-            'nationality' => 'Nigerian',
-            'completed_milestones' => [],
-        ]);
-        $response->assertRedirect();
-
-        $user = User::where('email', 'msc.candidate@example.com')->firstOrFail();
-        $thesis = $user->studentProfile->thesis;
-        $this->assertNotNull($thesis);
+        // Create MSc student and sync milestones -> PR2 is excluded
+        [$user, $profile, $thesis] = $this->createStudentWithThesis($mscAi, null, 'ACE2519002');
+        $thesis->syncMilestones();
 
         $slugs = $thesis->milestones()->with('template')->get()->pluck('template.slug')->all();
         $this->assertNotContains('progress_report_2', $slugs);
@@ -174,6 +159,7 @@ class MilestoneExemptionAndMigrationTest extends TestCase
         $pr1 = $thesis->milestones()->whereHas('template', fn ($q) => $q->where('slug', 'progress_report_1'))->firstOrFail();
 
         // Checklist view for MSc on PR1 should advertise Internal Defence, not Progress Report 2
+        $this->actingAs($user);
         $checklistHtml = view('milestones.partials.progression-checklist', [
             'milestone' => $pr1->load('template', 'thesis.student.program', 'thesis.defenceEvents.evaluations'),
             'thesis' => $thesis,

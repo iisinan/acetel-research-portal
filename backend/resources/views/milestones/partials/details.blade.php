@@ -30,8 +30,9 @@
             @php
                 $headerWorkflow = app(\App\Services\MilestoneWorkflowService::class);
                 $headerIsPostDefence = $headerWorkflow->isPostDefencePhase($milestone);
+                $headerIsVivaFinal = $headerWorkflow->isViva($milestone) && $headerWorkflow->getVivaStage($milestone) === 'awaiting_final_upload';
             @endphp
-            @if(auth()->user()->hasRole('Admin') && $milestone->status !== 'approved' && !$headerIsPostDefence && (!empty($milestone->defence_date) || in_array($milestone->template?->slug, ['seminar_as_a_course', 'proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence'])))
+            @if(auth()->user()->hasRole('Admin') && $milestone->status !== 'approved' && !$headerIsPostDefence && !$headerIsVivaFinal && (!empty($milestone->defence_date) || in_array($milestone->template?->slug, ['seminar_as_a_course', 'proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence'])))
             <form action="{{ route('milestones.end_presentation', $milestone) }}" method="POST" class="inline">
                 @csrf
                 <button type="submit" 
@@ -76,6 +77,16 @@
                 
                 $workflow = app(\App\Services\MilestoneWorkflowService::class);
                 $isInternalDefence = $workflow->isInternalDefence($milestone);
+                $isViva = $workflow->isViva($milestone);
+                $vivaStage = $isViva ? $workflow->getVivaStage($milestone) : null;
+                $isVivaFinalUploadStage = $isViva && $vivaStage === 'awaiting_final_upload';
+                $vivaHasAdminPlagiarism = $isViva && $workflow->hasAdminPlagiarismUpload($milestone);
+                $vivaExtExaminer = $isViva ? ($milestone->thesis?->externalExaminer ?? $milestone->thesis?->examinerAssignments?->where('type', 'external_examiner')->first()?->examiner) : null;
+                $vivaHasExaminer = (bool) $vivaExtExaminer;
+                $vivaRequiredPubs = $isViva ? ($milestone->thesis?->student?->requiredPublicationsCount() ?? 1) : 0;
+                $vivaCompliantPubs = $isViva ? $workflow->getCompliantVivaPublicationsCount($milestone) : 0;
+                $vivaHasInitialManuscript = $isViva && $milestone->submissions->whereIn('type', ['manuscript', 'file', 'post_defence'])->isNotEmpty();
+                $vivaCanSchedule = !$isViva || ($vivaHasInitialManuscript && $vivaCompliantPubs >= $vivaRequiredPubs && $vivaHasAdminPlagiarism && $vivaHasExaminer);
                 $isPostDefenceStage = $workflow->isPostDefencePhase($milestone);
 
                 $latestSubForBanner = $milestone->submissions->sortByDesc('created_at')->first();
@@ -351,7 +362,99 @@
                 @include('milestones.partials.progression-checklist', ['milestone' => $milestone])
             @endif
 
-            {{-- Post-Defence Corrections Banner for Internal Defence --}}
+            {{-- Viva Voce: Admin Plagiarism Screening & Report Upload --}}
+            @if($isViva && $milestone->status !== 'approved' && ($vivaHasAdminPlagiarism || auth()->user()->hasRole('Admin')))
+                @php
+                    $latestVivaPlagiarismSub = $milestone->submissions
+                        ->filter(fn ($sub) => $sub->type === 'plagiarism_report' || (($sub->approvals['plagiarism_certified'] ?? false) === true && !empty($sub->plagiarism_data['report_path'])))
+                        ->sortByDesc('id')
+                        ->first();
+                    $vivaPlagScore = $latestVivaPlagiarismSub?->plagiarism_data['similarity_score'] ?? null;
+                @endphp
+                <div class="bg-white rounded-[2rem] border {{ $vivaHasAdminPlagiarism ? 'border-emerald-200' : 'border-blue-200' }} shadow-xl shadow-slate-200/40 p-6 sm:p-7 mb-6">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div class="flex items-start gap-4">
+                            <div class="w-12 h-12 rounded-2xl {{ $vivaHasAdminPlagiarism ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700' }} flex items-center justify-center flex-shrink-0">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                            </div>
+                            <div>
+                                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider {{ $vivaHasAdminPlagiarism ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800' }}">
+                                    {{ $vivaHasAdminPlagiarism ? 'Official Plagiarism Check Uploaded' : 'Admin Plagiarism Check Required' }}
+                                </span>
+                                <h3 class="text-base sm:text-lg font-black text-slate-900 mt-1">
+                                    Official Institutional Plagiarism Screening
+                                    @if($vivaPlagScore !== null)
+                                        <span class="ml-2 px-2.5 py-0.5 rounded-lg text-xs font-black {{ $vivaPlagScore > 20 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700' }}">{{ $vivaPlagScore }}% Similarity</span>
+                                    @endif
+                                </h3>
+                                <p class="text-xs text-slate-500 mt-1">
+                                    {{ $vivaHasAdminPlagiarism ? 'Uploaded by Admin as institutional clearance prerequisite before Viva scheduling.' : 'Upon candidate upload, Admin performs an institutional plagiarism check and uploads the similarity report PDF below.' }}
+                                </p>
+                            </div>
+                        </div>
+
+                        @if($latestVivaPlagiarismSub)
+                            <div class="flex items-center gap-2 shrink-0">
+                                <button type="button"
+                                    @click="$dispatch('open-document-preview', { url: '{{ route('submissions.view', $latestVivaPlagiarismSub) }}', title: 'Viva Plagiarism Check Report', type: 'pdf' })"
+                                    class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer">
+                                    View Report
+                                </button>
+                                <a href="{{ route('submissions.view', [$latestVivaPlagiarismSub, 'download' => 1]) }}"
+                                   class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[10px] font-black uppercase tracking-wider">
+                                    Download
+                                </a>
+                            </div>
+                        @endif
+                    </div>
+
+                    @if(auth()->user()->hasRole('Admin') && !$isPostDefenceStage && !$isVivaFinalUploadStage)
+                        <form action="{{ route('milestones.upload_plagiarism', $milestone) }}" method="POST" enctype="multipart/form-data" class="mt-5 pt-5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                            @csrf
+                            <div class="sm:col-span-3">
+                                <label class="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">Similarity Score (%)</label>
+                                <input type="number" name="similarity_score" step="0.1" min="0" max="100" required
+                                       value="{{ old('similarity_score', $vivaPlagScore) }}"
+                                       placeholder="e.g. 12.5"
+                                       class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm font-bold focus:ring-blue-500 focus:border-blue-500">
+                            </div>
+                            <div class="sm:col-span-6">
+                                <label class="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">Plagiarism Report (PDF, max 10MB)</label>
+                                <input type="file" name="plagiarism_report" accept=".pdf" required
+                                       class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50 file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700">
+                            </div>
+                            <div class="sm:col-span-3">
+                                <button type="submit" class="w-full px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-sm cursor-pointer">
+                                    {{ $vivaHasAdminPlagiarism ? 'Replace Report' : 'Upload Report' }}
+                                </button>
+                            </div>
+                        </form>
+                    @endif
+                </div>
+            @endif
+
+            {{-- Viva Voce: Final Thesis Archival Stage Unlocked Banner --}}
+            @if($isVivaFinalUploadStage)
+                <div class="overflow-hidden rounded-[2rem] bg-emerald-50 border border-emerald-200 shadow-xl shadow-slate-200/40 relative mb-6">
+                    <div class="absolute left-0 top-0 bottom-0 w-1.5 bg-emerald-600"></div>
+                    <div class="p-6 sm:p-7 flex items-start gap-4">
+                        <div class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0 shadow-sm">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                        </div>
+                        <div class="flex-1">
+                            <span class="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900 text-[10px] font-black uppercase tracking-wider mb-1.5">
+                                Final Archival Upload Open
+                            </span>
+                            <h3 class="text-base sm:text-lg font-black text-slate-900">Post-Viva Corrections Approved — Upload Final Thesis Version</h3>
+                            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                                Your assigned Internal Examiner has approved your Post-Viva corrected thesis. Please confirm your Final Thesis Title, Abstract, and Keywords and upload your clean Final Thesis PDF below. Upon upload, your thesis and verified published papers will be permanently archived in the Digital Repository and ACETEL Scholar.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            @endif
+
+            {{-- Post-Defence Corrections Banner for Internal Defence / Viva --}}
             @if($isPostDefenceStage)
                 <div class="overflow-hidden rounded-[2rem] {{ $postDefenceDecision === 'revision_required' ? 'bg-amber-50 border-amber-200' : ($hasPostDefenceManuscript ? 'bg-indigo-50 border-indigo-200' : 'bg-purple-50 border-purple-200') }} border shadow-xl shadow-slate-200/40 relative mb-6">
                     <div class="absolute left-0 top-0 bottom-0 w-1.5 {{ $postDefenceDecision === 'revision_required' ? 'bg-amber-500' : ($hasPostDefenceManuscript ? 'bg-indigo-500' : 'bg-purple-600') }}"></div>
@@ -367,7 +470,7 @@
                             <div class="flex-1">
                                 <div class="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full {{ $postDefenceDecision === 'revision_required' ? 'bg-amber-200/80 text-amber-900' : ($hasPostDefenceManuscript ? 'bg-indigo-200/80 text-indigo-900' : 'bg-purple-200/80 text-purple-900') }} text-[10px] font-black uppercase tracking-wider mb-1.5">
                                     <span class="w-1.5 h-1.5 rounded-full {{ $postDefenceDecision === 'revision_required' ? 'bg-amber-600' : ($hasPostDefenceManuscript ? 'bg-indigo-600' : 'bg-purple-600') }}"></span>
-                                    {{ $postDefenceDecision === 'revision_required' ? 'Further Corrections Required' : ($hasPostDefenceManuscript ? 'Corrections Under Review' : 'Post-Defence Corrections Required') }}
+                                    {{ ($isViva ? 'Post-Viva: ' : '') }}{{ $postDefenceDecision === 'revision_required' ? 'Further Corrections Required' : ($hasPostDefenceManuscript ? 'Corrections Under Review' : 'Post-Defence Corrections Required') }}
                                 </div>
                                 <h3 class="text-base sm:text-lg font-bold text-slate-900 tracking-tight leading-snug">
                                     @if($hasPostDefenceManuscript && $postDefenceDecision !== 'revision_required')
@@ -380,7 +483,7 @@
                                 </h3>
                                 <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
                                     @if($hasPostDefenceManuscript && $postDefenceDecision !== 'revision_required')
-                                        Your revised thesis incorporating defence comments was uploaded on {{ $latestManuscript->created_at->format('d M Y, H:i') }}. Awaiting clearance by Assigned Internal Examiner ({{ $milestone->thesis->internalExaminer?->user?->name ?? 'Examiner' }}). Once approved, you will advance to Milestone 7 (Viva Voce).
+                                        Your revised thesis incorporating defence comments was uploaded on {{ $latestManuscript->created_at->format('d M Y, H:i') }}. Awaiting clearance by Assigned Internal Examiner ({{ $milestone->thesis->internalExaminer?->user?->name ?? 'Examiner' }}). {{ $isViva ? 'Once approved, your Final Thesis archival upload will be unlocked.' : 'Once approved, you will advance to Milestone 7 (Viva Voce).' }}
                                     @elseif($postDefenceDecision === 'revision_required')
                                         The Internal Examiner has reviewed your submission and requested adjustments. Please see the comments below and upload an updated thesis file.
                                     @else
@@ -412,7 +515,7 @@
                                             <textarea name="remarks" x-model="remarks" rows="2" class="w-full text-xs rounded-xl border-slate-300 focus:ring-indigo-500 focus:border-indigo-500 p-2.5 shadow-sm resize-none bg-slate-50 focus:bg-white placeholder:text-slate-400" placeholder="Enter verification remarks on the candidate's post-defence corrections..." required></textarea>
                                             <div class="flex flex-wrap gap-2">
                                                 <button type="submit" formaction="{{ route('milestones.accept_upload', $milestone) }}" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-sm">
-                                                    ✅ Approve Corrected Thesis & Advance to Viva
+                                                    {{ $isViva ? '✅ Approve Post-Viva Corrections & Unlock Final Upload' : '✅ Approve Corrected Thesis & Advance to Viva' }}
                                                 </button>
                                                 <button type="submit" formaction="{{ route('milestones.reject_upload', $milestone) }}" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-sm">
                                                     🔄 Request Further Corrections
@@ -462,8 +565,27 @@
             @endif
 
             @if($hasDefenceDateAllowed)
-                @if(!$defenceDate || ($isDateExpired && !$isInternalDefence))
+                @if(!$defenceDate || ($isDateExpired && !$isInternalDefence && !$isViva))
                     @if($canSetDate)
+                        @if($isViva && !$vivaCanSchedule)
+                            <div class="bg-amber-50/80 rounded-[2rem] border border-amber-200 p-6 sm:p-8 mb-6">
+                                <div class="flex items-start gap-4">
+                                    <div class="w-12 h-12 rounded-xl bg-amber-100 text-amber-700 border border-amber-200 flex items-center justify-center flex-shrink-0">
+                                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                                    </div>
+                                    <div>
+                                        <h3 class="text-lg font-black text-amber-950 tracking-tight">Viva Scheduling Prerequisites Pending</h3>
+                                        <p class="text-xs font-medium text-amber-900/80 mt-1">Admin can schedule the Viva defence once all of the following are completed:</p>
+                                        <ul class="mt-2.5 space-y-1 text-xs font-bold text-amber-950">
+                                            <li>{{ $milestone->submissions->whereIn('type', ['manuscript', 'file', 'post_defence'])->isNotEmpty() ? '✅' : '⏳' }} Candidate Viva Thesis Manuscript uploaded</li>
+                                            <li>{{ $vivaCompliantPubs >= $vivaRequiredPubs ? '✅' : '⏳' }} Compulsory Scopus Papers verified with all supervisors ({{ $vivaCompliantPubs }}/{{ $vivaRequiredPubs }})</li>
+                                            <li>{{ $vivaHasAdminPlagiarism ? '✅' : '⏳' }} Admin Plagiarism Check Report uploaded</li>
+                                            <li>{{ $vivaHasExaminer ? '✅' : '⏳' }} External Examiner assigned</li>
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+                        @else
                         <div class="bg-white rounded-[2.5rem] border border-indigo-100 shadow-xl shadow-slate-200/40 p-6 sm:p-8 mb-6 relative overflow-hidden">
                             <div class="absolute inset-0 bg-gradient-to-br from-indigo-50/50 to-white pointer-events-none"></div>
                             <div class="relative flex flex-col gap-5">
@@ -554,6 +676,7 @@
                                 @endif
                             </div>
                         </div>
+                        @endif
                     @endif
                 @endif
 
@@ -609,19 +732,19 @@
                                     <span>Full Presentation Schedule</span>
                                 </a>
 
-                                @if(auth()->user()->hasRole('Admin') && $milestone->status !== 'approved')
+                                @if(auth()->user()->hasRole('Admin') && $milestone->status !== 'approved' && !$isVivaFinalUploadStage)
                                     <form action="{{ route('milestones.end_presentation', $milestone) }}" method="POST" class="inline">
                                         @csrf
                                         <button type="submit" 
-                                            data-confirm="{{ $isInternalDefence ? 'Are you sure you want to conclude the internal defence presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'Candidate') . '? The candidate will enter the Post-Defence Correction stage to upload their revised thesis for Internal Examiner approval before advancing to Viva Voce.' : ($milestone->template?->slug === 'seminar_as_a_course' ? 'Are you sure you want to end the presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'User') . '? If all requirements are met (presentation conducted, slides uploaded, and passing panel evaluation recorded), the candidate will be advanced to the next milestone.' : 'Are you sure you want to end the presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'User') . '? If all requirements are met (presentation conducted, presentation PDF uploaded, and supervisor approved), the candidate will be advanced to the next milestone.') }}"
-                                            data-confirm-title="{{ $isInternalDefence ? 'Conclude Internal Defence Session' : 'End Presentation Session' }}"
+                                            data-confirm="{{ $isViva ? 'Are you sure you want to conclude the Viva Voce presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'Candidate') . '? The candidate will enter the Post-Viva Correction stage to upload their corrected thesis for Internal Examiner approval before Final Thesis archival.' : ($isInternalDefence ? 'Are you sure you want to conclude the internal defence presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'Candidate') . '? The candidate will enter the Post-Defence Correction stage to upload their revised thesis for Internal Examiner approval before advancing to Viva Voce.' : ($milestone->template?->slug === 'seminar_as_a_course' ? 'Are you sure you want to end the presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'User') . '? If all requirements are met (presentation conducted, slides uploaded, and passing panel evaluation recorded), the candidate will be advanced to the next milestone.' : 'Are you sure you want to end the presentation for ' . addslashes($milestone->thesis->student->user?->name ?? 'User') . '? If all requirements are met (presentation conducted, presentation PDF uploaded, and supervisor approved), the candidate will be advanced to the next milestone.')) }}"
+                                            data-confirm-title="{{ $isViva ? 'Conclude Viva Voce Session' : ($isInternalDefence ? 'Conclude Internal Defence Session' : 'End Presentation Session') }}"
                                             data-confirm-type="success"
-                                            data-confirm-btn="{{ $isInternalDefence ? 'Conclude & Require Corrections' : 'End Presentation' }}"
+                                            data-confirm-btn="{{ ($isInternalDefence || $isViva) ? 'Conclude & Require Corrections' : 'End Presentation' }}"
                                             class="inline-flex items-center justify-center gap-2 px-5 py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-black uppercase tracking-wider transition-all shadow-md shadow-blue-600/20 active:scale-95">
                                             <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5">
                                                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                                             </svg>
-                                            <span>{{ $isInternalDefence ? 'Conclude Defence Session' : 'End Presentation' }}</span>
+                                            <span>{{ $isViva ? 'Conclude Viva Session' : ($isInternalDefence ? 'Conclude Defence Session' : 'End Presentation') }}</span>
                                         </button>
                                     </form>
                                 @endif
@@ -769,20 +892,24 @@
                                         return empty($assignedSupervisors) || $sub->has_supervisor_coauthor;
                                     });
                                 $existingPubsCount = $existingPubs->count();
-                                $initialSlotsNeeded = 0;
+                                $isVivaCompulsoryPubs = $isViva && !$isPostDefenceStage && !$isVivaFinalUploadStage;
+                                $initialSlotsNeeded = $isVivaCompulsoryPubs ? max(0, $requiredPubs - $existingPubsCount) : 0;
                             @endphp
                             <form x-data="{
                                 uploading: false,
                                 fileError: '',
                                 hasPubRequirement: {{ $hasPubRequirement ? 'true' : 'false' }},
+                                isViva: {{ $isViva ? 'true' : 'false' }},
                                 isPostDefenceStage: {{ $isPostDefenceStage ? 'true' : 'false' }},
+                                isFinalArchival: {{ $isVivaFinalUploadStage ? 'true' : 'false' }},
+                                isCompulsoryPubs: {{ $isVivaCompulsoryPubs ? 'true' : 'false' }},
                                 requiredPubs: {{ $requiredPubs }},
                                 existingPubsCount: {{ $existingPubsCount }},
                                 isPhd: {{ $isPhdCandidate ? 'true' : 'false' }},
                                 assignedSupervisors: {{ Js::from($assignedSupervisors) }},
                                 pubSlots: [
                                     @for($i = 0; $i < $initialSlotsNeeded; $i++)
-                                        { id: {{ $i }}, title: '', doi: '', fileName: '', checking: false, verified: false, scopusIndexed: false, hasSupervisor: false, matchedSupervisor: '', authors: [], statusText: '', journal: '', error: '' },
+                                        { id: {{ $i }}, title: '', doi: '', fileName: '', checking: false, verified: false, scopusIndexed: false, hasSupervisor: false, matchedSupervisor: '', missingSupervisors: [], authors: [], statusText: '', journal: '', error: '' },
                                     @endfor
                                 ],
                                 addSlot() {
@@ -797,6 +924,7 @@
                                             scopusIndexed: false,
                                             hasSupervisor: false,
                                             matchedSupervisor: '',
+                                            missingSupervisors: [],
                                             authors: [],
                                             statusText: '',
                                             journal: '',
@@ -821,6 +949,7 @@
                                             slot.scopusIndexed = !!data.is_scopus_indexed;
                                             slot.hasSupervisor = !!data.has_supervisor_coauthor;
                                             slot.matchedSupervisor = data.matched_supervisor_name || '';
+                                            slot.missingSupervisors = data.missing_supervisors || [];
                                             slot.authors = data.authors || [];
                                             slot.statusText = data.status_label || (data.is_scopus_indexed ? 'Indexed in Scopus' : 'DOI Verified');
                                             slot.journal = data.journal || data.publisher || '';
@@ -832,6 +961,7 @@
                                             slot.scopusIndexed = false;
                                             slot.hasSupervisor = false;
                                             slot.matchedSupervisor = '';
+                                            slot.missingSupervisors = [];
                                             slot.authors = [];
                                             slot.statusText = data.error || 'Invalid DOI';
                                             slot.error = data.error || 'Invalid or unrecognized DOI';
@@ -853,8 +983,13 @@
                                         return;
                                     }
                                 }
-                                if (hasPubRequirement && !isPostDefenceStage) {
+                                if (hasPubRequirement && !isPostDefenceStage && !isFinalArchival) {
                                     let activeSlots = pubSlots.filter(s => s.fileName || s.title || s.doi);
+                                    if (isCompulsoryPubs && (activeSlots.length + existingPubsCount) < requiredPubs) {
+                                        fileError = 'Viva Voce requires at least ' + requiredPubs + ' verified Scopus-indexed publication(s) co-authored with all assigned supervisors.';
+                                        (window.toast ? window.toast.error(fileError) : alert(fileError));
+                                        return;
+                                    }
                                     for (let i = 0; i < activeSlots.length; i++) {
                                         let slot = activeSlots[i];
                                         if (!slot.fileName) {
@@ -873,12 +1008,15 @@
                                             return;
                                         }
                                         if (!slot.verified || !slot.scopusIndexed) {
-                                            fileError = 'Publication #' + (i + 1) + ' is not verified as indexed in Scopus. Any attached publication for Internal Defence must be indexed in Scopus.';
+                                            fileError = 'Publication #' + (i + 1) + ' is not verified as indexed in Scopus. Publications must be Scopus-indexed.';
                                             (window.toast ? window.toast.error(fileError) : alert(fileError));
                                             return;
                                         }
                                         if (assignedSupervisors.length > 0 && !slot.hasSupervisor) {
-                                            fileError = 'Publication #' + (i + 1) + ' does not list your assigned supervisor (' + assignedSupervisors.join(', ') + ') as an author. Attached publications must include your assigned supervisor.';
+                                            let missingLabel = (slot.missingSupervisors && slot.missingSupervisors.length > 0)
+                                                ? slot.missingSupervisors.join(', ')
+                                                : assignedSupervisors.join(', ');
+                                            fileError = 'Publication #' + (i + 1) + ' does not list all assigned supervisors (' + missingLabel + ' missing).';
                                             (window.toast ? window.toast.error(fileError) : alert(fileError));
                                             return;
                                         }
@@ -947,11 +1085,35 @@
                                 @endif
 
                                 @if(in_array('file', $subTypes))
+                                @if($isVivaFinalUploadStage)
+                                <div class="space-y-4 p-5 rounded-2xl bg-emerald-50/70 border border-emerald-200 mb-4">
+                                    <h4 class="text-xs font-black uppercase tracking-wider text-emerald-900">Permanent Institutional Repository Metadata</h4>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-700 mb-1">Final Approved Thesis Title <span class="text-rose-500">*</span></label>
+                                        <input type="text" name="title" required value="{{ old('title', $milestone->thesis->title) }}"
+                                               class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-white">
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-700 mb-1">Official Abstract <span class="text-rose-500">*</span></label>
+                                        <textarea name="abstract" rows="4" required
+                                                  placeholder="Paste your final thesis abstract for ACETEL Scholar & Digital Repository indexing..."
+                                                  class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-white">{{ old('abstract', $milestone->thesis->abstract) }}</textarea>
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-700 mb-1">Keywords (Comma-separated, optional)</label>
+                                        <input type="text" name="keywords" value="{{ old('keywords', $milestone->thesis->keywords) }}"
+                                               placeholder="e.g. Machine Learning, Cloud Security, Distributed Systems"
+                                               class="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-white">
+                                    </div>
+                                </div>
+                                @endif
                                 <div>
                                     <label class="block text-sm font-semibold text-slate-700 mb-1 flex items-center justify-between">
                                         <span>
-                                            @if($isPostDefenceStage)
-                                                Upload Corrected Thesis Manuscript (PDF Only)
+                                            @if($isVivaFinalUploadStage)
+                                                Upload Final Bound-Ready Thesis Version (PDF Only)
+                                            @elseif($isPostDefenceStage)
+                                                Upload {{ $isViva ? 'Post-Viva ' : '' }}Corrected Thesis Manuscript (PDF Only)
                                             @elseif($milestone->template->slug === 'supervisors_assigned')
                                                 Upload Tentative Proposal (PDF Only)
                                             @else
@@ -962,13 +1124,15 @@
                                             <span class="text-xs font-normal text-slate-400">(Optional if presentation already uploaded)</span>
                                         @endif
                                     </label>
-                                    @if($isPostDefenceStage)
-                                        <p class="text-xs text-indigo-700 font-semibold mb-2">Please upload your revised thesis document incorporating all feedback and corrections received during your internal defence session for Internal Examiner review.</p>
+                                    @if($isVivaFinalUploadStage)
+                                        <p class="text-xs text-emerald-800 font-semibold mb-2">Submitting this Final Thesis Version marks your Viva Voce as officially approved and permanently archives your thesis and published papers on ACETEL Scholar.</p>
+                                    @elseif($isPostDefenceStage)
+                                        <p class="text-xs text-indigo-700 font-semibold mb-2">Please upload your revised thesis document incorporating all feedback and corrections received during your {{ $isViva ? 'Viva Voce' : 'internal defence' }} session for Internal Examiner review.</p>
                                     @elseif($milestone->template->slug === 'supervisors_assigned')
                                         <p class="text-xs text-slate-500 mb-2">Please upload your tentative proposal document for supervisor allocation review.</p>
                                     @endif
                                     <div class="relative w-full">
-                                        <input type="file" name="file" accept=".pdf" {{ ((!$bothAllowed && !$hasFileSub) || $isPostDefenceStage) ? 'required' : '' }} class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
+                                        <input type="file" name="file" accept=".pdf" {{ ((!$bothAllowed && !$hasFileSub) || $isPostDefenceStage || $isVivaFinalUploadStage) ? 'required' : '' }} class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
                                             @change="
                                                 const file = $event.target.files[0];
                                                 document.getElementById('file-name-{{ $milestone->id }}').textContent = file ? file.name : 'Click or drop to select file';
@@ -993,20 +1157,30 @@
                                 </div>
                                 @endif
 
-                                @if(!$isPostDefenceStage && (in_array('publication', $subTypes) || in_array('publications', $subTypes)))
+                                @if(!$isPostDefenceStage && !$isVivaFinalUploadStage && (in_array('publication', $subTypes) || in_array('publications', $subTypes)))
                                 <div class="p-6 bg-slate-50/80 rounded-2xl border border-slate-200/80 space-y-5">
                                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
                                         <div>
                                             <div class="flex items-center gap-2">
                                                 <span class="w-2.5 h-2.5 rounded-full bg-purple-600"></span>
                                                 <h4 class="text-sm font-black text-slate-900 uppercase tracking-wider">Research Publications</h4>
-                                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200">
-                                                    Optional
-                                                </span>
+                                                @if($isViva)
+                                                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
+                                                        Compulsory ({{ $requiredPubs }} Required)
+                                                    </span>
+                                                @else
+                                                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200">
+                                                        Optional
+                                                    </span>
+                                                @endif
                                             </div>
                                             <p class="text-xs text-slate-500 mt-1">
-                                                You may optionally attach published or accepted peer-reviewed articles relevant to your research. 
-                                                If attached, publications must be indexed in Elsevier Scopus and list your assigned supervisor(s) as co-authors.
+                                                @if($isViva)
+                                                    {{ $isPhdCandidate ? 'PhD' : 'MSc' }} candidates must upload at least <strong>{{ $requiredPubs }}</strong> Scopus-indexed {{ Str::plural('paper', $requiredPubs) }} listing <strong>all assigned supervisors</strong> as co-authors.
+                                                @else
+                                                    You may optionally attach published or accepted peer-reviewed articles relevant to your research.
+                                                    If attached, publications must be indexed in Elsevier Scopus and list your assigned supervisor(s) as co-authors.
+                                                @endif
                                             </p>
                                         </div>
                                         @if($existingPubsCount > 0)
@@ -1023,8 +1197,13 @@
                                             i
                                         </div>
                                         <div class="text-slate-700 leading-relaxed">
-                                            <span class="font-black text-purple-900 uppercase tracking-wider">Optional Attachment Policy:</span>
-                                            Publication upload is optional for Internal Defence. If you choose to attach any publications, <strong>they must be indexed in Elsevier Scopus AND list your assigned supervisor(s) as co-authors</strong>. You can submit your thesis documentation without publications if you do not have any yet.
+                                            @if($isViva)
+                                                <span class="font-black text-purple-900 uppercase tracking-wider">Compulsory Viva Publication Policy:</span>
+                                                At least <strong>{{ $requiredPubs }}</strong> published/accepted Scopus-indexed {{ Str::plural('paper', $requiredPubs) }} required ({{ $isPhdCandidate ? 'PhD: minimum 2' : 'MSc: minimum 1' }}). Every uploaded paper must be <strong>indexed in Elsevier Scopus AND include ALL of your active assigned supervisors</strong>. Accepted papers are stored permanently on ACETEL Scholar.
+                                            @else
+                                                <span class="font-black text-purple-900 uppercase tracking-wider">Optional Attachment Policy:</span>
+                                                Publication upload is optional for Internal Defence. If you choose to attach any publications, <strong>they must be indexed in Elsevier Scopus AND list your assigned supervisor(s) as co-authors</strong>. You can submit your thesis documentation without publications if you do not have any yet.
+                                            @endif
                                             @if(!empty($assignedSupervisors))
                                                 <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
                                                     <span class="font-bold text-slate-800">Your Assigned Supervisor(s):</span>
@@ -1061,7 +1240,7 @@
                                                     <span class="w-6 h-6 rounded-lg font-black text-xs flex items-center justify-center"
                                                         :class="slot.verified ? (slot.scopusIndexed && (assignedSupervisors.length === 0 || slot.hasSupervisor) ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800') : 'bg-purple-100 text-purple-700'"
                                                         x-text="index + 1"></span>
-                                                    <span class="text-xs font-black uppercase tracking-wider text-slate-800" x-text="'Publication #' + (index + 1) + ' (Optional)'"></span>
+                                                    <span class="text-xs font-black uppercase tracking-wider text-slate-800" x-text="'Publication #' + (index + 1) + (isCompulsoryPubs ? ' (Required)' : ' (Optional)')"></span>
                                                     <template x-if="slot.verified">
                                                         <div class="flex flex-wrap items-center gap-1.5">
                                                             <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider"
@@ -1147,8 +1326,8 @@
                                                     <div x-show="slot.verified && !slot.scopusIndexed" class="mt-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-900" style="display: none;">
                                                         <svg class="w-4 h-4 text-rose-600 mt-0.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
                                                         <div>
-                                                            <span class="font-black uppercase tracking-wider text-rose-800">✕ Not Indexed in Scopus — Cannot Submit for Internal Defence</span>
-                                                            <p class="text-[11px] text-rose-700 mt-0.5 font-medium">This publication was located in Crossref/DataCite, but it is <strong>not indexed in Elsevier Scopus</strong>. Institutional regulations strictly require Scopus-indexed publications for Internal Defence eligibility.</p>
+                                                            <span class="font-black uppercase tracking-wider text-rose-800">✕ Not Indexed in Scopus — Cannot Submit</span>
+                                                            <p class="text-[11px] text-rose-700 mt-0.5 font-medium">This publication was located in Crossref/DataCite, but it is <strong>not indexed in Elsevier Scopus</strong>. Institutional regulations strictly require Scopus-indexed publications.</p>
                                                             <p class="text-[11px] text-slate-500 mt-1 font-mono" x-show="slot.journal" x-text="'Source / Publisher: ' + slot.journal"></p>
                                                         </div>
                                                     </div>
@@ -1157,9 +1336,9 @@
                                                     <div x-show="slot.verified && slot.scopusIndexed && assignedSupervisors.length > 0 && !slot.hasSupervisor" class="mt-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-900" style="display: none;">
                                                         <svg class="w-4 h-4 text-rose-600 mt-0.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
                                                         <div>
-                                                            <span class="font-black uppercase tracking-wider text-rose-800">✕ Supervisor Co-authorship Missing — Cannot Submit</span>
+                                                            <span class="font-black uppercase tracking-wider text-rose-800">✕ Supervisor Co-authorship Incomplete — Cannot Submit</span>
                                                             <p class="text-[11px] text-rose-700 mt-0.5 font-medium">
-                                                                This publication is indexed in Scopus, but <strong>does not list your assigned supervisor (<span x-text="assignedSupervisors.join(', ')"></span>) as an author</strong>. Institutional regulations require all accepted publications to be co-authored with your assigned supervisor.
+                                                                This publication is indexed in Scopus, but <strong>does not list all assigned supervisors (<span x-text="assignedSupervisors.join(', ')"></span>) as co-authors</strong><template x-if="slot.missingSupervisors && slot.missingSupervisors.length > 0"><span> (missing: <strong x-text="slot.missingSupervisors.join(', ')"></strong>)</span></template>.
                                                             </p>
                                                             <p class="text-[11px] text-slate-600 mt-1" x-show="slot.authors && slot.authors.length > 0">
                                                                 <span class="font-bold">Authors on record:</span> <span x-text="slot.authors.join(', ')"></span>
@@ -1208,7 +1387,7 @@
                                             @click="addSlot()" 
                                             class="inline-flex items-center gap-2 px-4 py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm cursor-pointer">
                                             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
-                                            <span x-text="pubSlots.length === 0 ? 'Attach a Publication (Optional)' : 'Add Another Publication'"></span>
+                                            <span x-text="pubSlots.length === 0 ? ('Attach a Publication' + (isCompulsoryPubs ? ' (Required)' : ' (Optional)')) : 'Add Another Publication'"></span>
                                         </button>
                                         <span class="text-[11px] font-medium text-slate-400">Up to 5 publications allowed</span>
                                     </div>
@@ -1218,18 +1397,18 @@
                                 @endif
 
                                 <!-- Non-Compliant Block Notice Banner above Submit Button -->
-                                <div x-show="hasPubRequirement && !isPostDefenceStage && pubSlots.some(s => (s.fileName || s.title || s.doi) && s.verified && (!s.scopusIndexed || (assignedSupervisors.length > 0 && !s.hasSupervisor)))" class="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2.5" style="display: none;">
+                                <div x-show="hasPubRequirement && !isPostDefenceStage && !isFinalArchival && pubSlots.some(s => (s.fileName || s.title || s.doi) && s.verified && (!s.scopusIndexed || (assignedSupervisors.length > 0 && !s.hasSupervisor)))" class="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2.5" style="display: none;">
                                     <svg class="w-4 h-4 text-rose-600 mt-0.5 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
                                     <div>
-                                        <span class="font-bold">Attached Publication Non-Compliant:</span> One or more attached publications fail compliance. Any publication you choose to attach must be <strong>indexed in Scopus AND co-authored with your assigned supervisor</strong>. Please fix or remove the non-compliant publication card to proceed.
+                                        <span class="font-bold">Attached Publication Non-Compliant:</span> One or more attached publications fail compliance. Any publication submitted must be <strong>indexed in Scopus AND co-authored with all assigned supervisors</strong>. Please fix or remove the non-compliant publication card to proceed.
                                     </div>
                                 </div>
 
                                 <div class="flex justify-end pt-2">
                                     <button type="submit" 
-                                        :disabled="uploading || (hasPubRequirement && !isPostDefenceStage && pubSlots.some(s => (s.fileName || s.title || s.doi) && s.verified && (!s.scopusIndexed || (assignedSupervisors.length > 0 && !s.hasSupervisor))))"
+                                        :disabled="uploading || (hasPubRequirement && !isPostDefenceStage && !isFinalArchival && pubSlots.some(s => (s.fileName || s.title || s.doi) && s.verified && (!s.scopusIndexed || (assignedSupervisors.length > 0 && !s.hasSupervisor))))"
                                         class="inline-flex items-center gap-2 px-6 py-2.5 bg-slate-900 text-white text-sm font-bold rounded-xl hover:bg-emerald-600 transition-colors shadow-xl shadow-slate-200/40 disabled:opacity-50 disabled:cursor-not-allowed">
-                                        <span x-text="uploading ? 'Transmitting...' : '{{ $isPostDefenceStage ? 'Submit Corrected Thesis' : (in_array('publication', $subTypes) && count($subTypes) > 1 ? 'Submit Thesis Documentation' : (in_array('publication', $subTypes) ? 'Submit Documentation' : 'Upload Document')) }}'"></span>
+                                        <span x-text="uploading ? 'Transmitting...' : '{{ $isVivaFinalUploadStage ? 'Archive Final Thesis & Graduate' : ($isPostDefenceStage ? 'Submit Corrected Thesis' : (in_array('publication', $subTypes) && count($subTypes) > 1 ? 'Submit Thesis Documentation' : (in_array('publication', $subTypes) ? 'Submit Documentation' : 'Upload Document'))) }}'"></span>
                                         <svg x-show="!uploading" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
                                         <svg x-show="uploading" class="animate-spin -ml-1 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" style="display: none;">
                                             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -1474,7 +1653,7 @@
             
             @can('review', $milestone)
                 @php
-                    $isPresentationGatedDetail = in_array($milestone->template?->slug, ['seminar_as_a_course', 'proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence']) || $isInternalDefence;
+                    $isPresentationGatedDetail = in_array($milestone->template?->slug, ['seminar_as_a_course', 'proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence', 'viva']) || $isInternalDefence || $isViva;
                     $showBottomEvaluationCard = !$isPresentationGatedDetail && !$isSupervisorViewer && $milestone->status !== 'approved' && (!$isUploadAccepted || $isAdminViewer);
                 @endphp
                 @if($showBottomEvaluationCard)
@@ -1744,6 +1923,88 @@
                                         </button>
                                         @if($milestone->thesis->internalExaminer)
                                             <button type="button" @click="showAssignForm = false" class="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold transition-colors">
+                                                ✕
+                                            </button>
+                                        @endif
+                                    </div>
+                                </form>
+                            </div>
+                        @endif
+                    </div>
+                @endif
+
+                @php
+                    $showExternalExaminerSection = $milestone->template?->show_external_examiner_assignment || $isViva;
+                    $canAssignExternalExaminer = auth()->user()->hasAnyRole(['Admin', 'Program Coordinator']);
+                    $externalExaminersList = $allExternalExaminers ?? collect();
+                    if ($externalExaminersList->isEmpty() && $canAssignExternalExaminer && $milestone->thesis->student) {
+                        $externalExaminersList = \App\Models\ExternalExaminerProfile::with('user')
+                            ->where(function ($q) use ($milestone) {
+                                $q->where('program_id', $milestone->thesis->student->program_id)
+                                  ->orWhereNull('program_id');
+                            })
+                            ->where('active', true)
+                            ->get();
+                    }
+                    $assignedExternalExaminer = $milestone->thesis->externalExaminer;
+                    $assignedExternalExaminerAssignment = !$assignedExternalExaminer
+                        ? $milestone->thesis->examinerAssignments->where('type', 'external_examiner')->first()?->examiner
+                        : null;
+                    $hasAnyExternalExaminer = (bool) ($assignedExternalExaminer || $assignedExternalExaminerAssignment);
+                    $externalExaminerDisplayName = $assignedExternalExaminer?->user?->name ?? $assignedExternalExaminerAssignment?->name;
+                    $externalExaminerDisplaySub = $assignedExternalExaminer?->institution ?? $assignedExternalExaminer?->user?->email ?? $assignedExternalExaminerAssignment?->email;
+                @endphp
+                @if($showExternalExaminerSection && ($hasAnyExternalExaminer || $canAssignExternalExaminer || !$isSupervisorViewer))
+                    <div class="mb-6 pb-6 border-b border-slate-100" x-data="{ showExtAssignForm: {{ $hasAnyExternalExaminer ? 'false' : 'true' }} }">
+                        <div class="flex items-center justify-between mb-3">
+                            <p class="text-xs font-bold text-slate-500 uppercase tracking-wider">Assigned External Examiner</p>
+                            @if($canAssignExternalExaminer && $hasAnyExternalExaminer)
+                                <button type="button" @click="showExtAssignForm = !showExtAssignForm" class="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer">
+                                    {{ $hasAnyExternalExaminer ? 'Reassign' : 'Assign' }}
+                                </button>
+                            @endif
+                        </div>
+
+                        @if($hasAnyExternalExaminer)
+                            <div class="p-4 bg-purple-50/70 rounded-2xl border border-purple-200/70 mb-3">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-10 h-10 rounded-full bg-purple-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                                        {{ substr($externalExaminerDisplayName ?? 'E', 0, 1) }}
+                                    </div>
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-bold text-slate-900 truncate">{{ $externalExaminerDisplayName ?? 'External Examiner' }}</p>
+                                        <p class="text-[11px] text-purple-800 truncate">{{ $externalExaminerDisplaySub ?? 'External Institution' }}</p>
+                                    </div>
+                                </div>
+                            </div>
+                        @else
+                            <div class="p-3 bg-amber-50 rounded-xl border border-amber-200/70 text-xs text-amber-800 mb-3 flex items-center gap-2">
+                                <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
+                                <span>No External Examiner assigned yet. Required before Viva scheduling.</span>
+                            </div>
+                        @endif
+
+                        @if($canAssignExternalExaminer)
+                            <div x-show="showExtAssignForm" x-transition>
+                                <form action="{{ route('theses.assign_external_examiner', $milestone->thesis) }}" method="POST" class="space-y-2.5 bg-slate-50/80 p-3.5 rounded-2xl border border-slate-200/60">
+                                    @csrf
+                                    <label class="block text-[10px] font-bold text-slate-700 uppercase tracking-wider">
+                                        {{ $hasAnyExternalExaminer ? 'Reassign' : 'Assign' }} External Examiner
+                                    </label>
+                                    <div class="flex gap-2">
+                                        <select name="external_examiner_profile_id" required class="flex-1 text-xs rounded-xl border-slate-300 focus:ring-purple-500 focus:border-purple-500 py-2 bg-white">
+                                            <option value="">-- Select External Examiner --</option>
+                                            @foreach($externalExaminersList as $extExaminer)
+                                                <option value="{{ $extExaminer->id }}" {{ ($assignedExternalExaminer?->id == $extExaminer->id) ? 'selected' : '' }}>
+                                                    {{ $extExaminer->user?->name ?? 'External Examiner' }} ({{ $extExaminer->institution ?? 'External' }})
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                        <button type="submit" class="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors shrink-0 cursor-pointer">
+                                            Save
+                                        </button>
+                                        @if($hasAnyExternalExaminer)
+                                            <button type="button" @click="showExtAssignForm = false" class="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold transition-colors cursor-pointer">
                                                 ✕
                                             </button>
                                         @endif

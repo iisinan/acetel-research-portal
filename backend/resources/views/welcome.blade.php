@@ -92,9 +92,6 @@
                         <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
                     </a>
                 @else
-                    <a href="{{ route('register') }}" class="hidden sm:inline-block bg-white text-acetel-600 border border-acetel-200 text-[10px] font-black uppercase tracking-widest px-5 py-3 lg:px-7 lg:py-4 rounded-2xl hover:bg-acetel-50 hover:border-acetel-300 transition-all shadow-sm">
-                        Register
-                    </a>
                     <a href="{{ route('login') }}" class="bg-acetel-600 text-white text-[10px] font-black uppercase tracking-widest px-4 py-2.5 sm:px-7 sm:py-4 rounded-xl sm:rounded-2xl hover:bg-acetel-700 hover:scale-105 transition-all shadow-premium">
                         Sign In
                     </a>
@@ -120,9 +117,6 @@
             <a href="#features" @click="mobileOpen = false" class="block text-sm font-bold text-slate-800 tracking-tight py-1">Features</a>
             <a href="#portals" @click="mobileOpen = false" class="block text-sm font-bold text-slate-800 tracking-tight py-1">Access Portals</a>
             <hr class="border-acetel-50">
-            @guest
-            <a href="{{ route('register') }}" class="block bg-white border border-acetel-200 text-acetel-700 text-center py-3.5 rounded-2xl text-xs font-black uppercase tracking-widest">Student Register</a>
-            @endguest
             <a href="{{ route('login') }}" class="block bg-acetel-600 text-white text-center py-3.5 rounded-2xl text-xs font-black uppercase tracking-widest shadow-premium">Access Portal</a>
         </div>
     </nav>
@@ -181,8 +175,8 @@
                             <div class="absolute inset-0 bg-gradient-to-r from-acetel-600 to-acetel-500 opacity-0 group-hover:opacity-100 transition-opacity"></div>
                         </a>
                     @else
-                        <a href="{{ route('register') }}" class="group relative flex-1 sm:flex-none justify-center flex items-center gap-3 sm:gap-4 bg-slate-950 text-white px-6 py-4 sm:px-10 sm:py-5 rounded-2xl sm:rounded-3xl hover:bg-acetel-700 transition-all shadow-premium overflow-hidden">
-                            <span class="relative z-10 text-[11px] font-black uppercase tracking-[0.2em] whitespace-nowrap">Start Journey</span>
+                        <a href="{{ route('login') }}" class="group relative flex-1 sm:flex-none justify-center flex items-center gap-3 sm:gap-4 bg-slate-950 text-white px-6 py-4 sm:px-10 sm:py-5 rounded-2xl sm:rounded-3xl hover:bg-acetel-700 transition-all shadow-premium overflow-hidden">
+                            <span class="relative z-10 text-[11px] font-black uppercase tracking-[0.2em] whitespace-nowrap">Sign In</span>
                             <svg class="w-4 h-4 relative z-10 group-hover:translate-x-1 transition-transform shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
                             <div class="absolute inset-0 bg-gradient-to-r from-acetel-600 to-acetel-500 opacity-0 group-hover:opacity-100 transition-opacity"></div>
                         </a>

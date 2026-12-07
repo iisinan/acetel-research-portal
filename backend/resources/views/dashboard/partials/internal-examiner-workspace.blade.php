@@ -9,13 +9,18 @@
         $milestones = ($iThesis->milestones ?? collect())->sortBy(fn($m) => $m->template?->order ?? 999)->values();
 
         $internalDefMilestone = $milestones->first(fn($m) => $workflow->isInternalDefence($m));
-        $isPostDefenceStage = $internalDefMilestone && $workflow->isPostDefencePhase($internalDefMilestone);
-        $postDefenceSub = $isPostDefenceStage ? $workflow->getPostDefenceSubmission($internalDefMilestone) : null;
-        $isInternalDefApproved = $internalDefMilestone && $internalDefMilestone->status === 'approved';
+        $vivaMilestone = $milestones->first(fn($m) => $workflow->isViva($m));
+        $vivaStage = $vivaMilestone ? $workflow->getVivaStage($vivaMilestone) : null;
+        $isVivaPostPhase = $vivaMilestone && $workflow->isPostDefencePhase($vivaMilestone);
+        $activeCorrectionMilestone = $isVivaPostPhase ? $vivaMilestone : $internalDefMilestone;
+
+        $isPostDefenceStage = $activeCorrectionMilestone && $workflow->isPostDefencePhase($activeCorrectionMilestone);
+        $postDefenceSub = $isPostDefenceStage ? $workflow->getPostDefenceSubmission($activeCorrectionMilestone) : null;
+        $isInternalDefApproved = $isVivaPostPhase ? false : ($internalDefMilestone && $internalDefMilestone->status === 'approved');
         $isAwaitingApproval = $isPostDefenceStage && $postDefenceSub && !$isInternalDefApproved;
         $isAwaitingCorrectionUpload = $isPostDefenceStage && !$postDefenceSub && !$isInternalDefApproved;
 
-        $approvals = $internalDefMilestone?->approvals ?? [];
+        $approvals = $activeCorrectionMilestone?->approvals ?? [];
         if (is_string($approvals)) {
             $approvals = json_decode($approvals, true) ?: [];
         }
@@ -61,17 +66,23 @@
         $stageCategory = 'pre_defence';
         $stageLabel = 'Pre-Defence Review';
         $stageBadgeClass = 'bg-slate-100 text-slate-700 border-slate-200';
-        if ($iThesis->status === 'completed' || $isInternalDefApproved) {
+        if ($iThesis->status === 'completed' || ($isInternalDefApproved && !$isVivaPostPhase)) {
             $stageCategory = 'completed';
-            $stageLabel = $iThesis->status === 'completed' ? 'Completed' : 'Internal Defence Cleared (Viva)';
+            if ($iThesis->status === 'completed') {
+                $stageLabel = 'Completed';
+            } elseif ($vivaStage === 'awaiting_final_upload') {
+                $stageLabel = 'Post-Viva Approved — Awaiting Final Thesis';
+            } else {
+                $stageLabel = 'Internal Defence Cleared (Viva)';
+            }
             $stageBadgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
         } elseif ($isAwaitingApproval) {
             $stageCategory = 'post_defence_ready';
-            $stageLabel = $isRevisedPostDefence ? 'Revised Correction Uploaded — Re-Review' : 'Correction Uploaded — Review & Approve';
+            $stageLabel = ($isVivaPostPhase ? 'Post-Viva: ' : '') . ($isRevisedPostDefence ? 'Revised Correction Uploaded — Re-Review' : 'Correction Uploaded — Review & Approve');
             $stageBadgeClass = 'bg-purple-100 text-purple-800 border-purple-300';
         } elseif ($isAwaitingCorrectionUpload) {
             $stageCategory = 'awaiting_correction';
-            $stageLabel = $ieReviewDecision === 'revision_required' ? 'Further Corrections Requested' : 'Presentation Passed — Awaiting Correction Upload';
+            $stageLabel = ($isVivaPostPhase ? 'Post-Viva: ' : '') . ($ieReviewDecision === 'revision_required' ? 'Further Corrections Requested' : 'Presentation Passed — Awaiting Correction Upload');
             $stageBadgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
         } elseif ($internalDefMilestone && $internalDefMilestone->defence_date) {
             $stageLabel = 'Scheduled: ' . \Carbon\Carbon::parse($internalDefMilestone->defence_date)->format('M d, Y');
@@ -84,6 +95,9 @@
             'studentUser' => $studentUser,
             'milestones' => $milestones,
             'internalDefMilestone' => $internalDefMilestone,
+            'vivaMilestone' => $vivaMilestone,
+            'activeCorrectionMilestone' => $activeCorrectionMilestone,
+            'isVivaPostPhase' => $isVivaPostPhase,
             'internalDefEvent' => $internalDefEvent,
             'isPostDefenceStage' => $isPostDefenceStage,
             'postDefenceSub' => $postDefenceSub,
@@ -155,6 +169,7 @@
     correctionDocName: '',
     correctionDocUrl: '',
     correctionDocDownloadUrl: '',
+    correctionIsViva: false,
     correctionDecision: 'approved',
     correctionRemarks: '',
 
@@ -204,6 +219,7 @@
         this.correctionDocName = payload.docName || 'Corrected Thesis Manuscript';
         this.correctionDocUrl = payload.docUrl || '';
         this.correctionDocDownloadUrl = payload.docDownloadUrl || '';
+        this.correctionIsViva = !!payload.isViva;
         this.correctionDecision = 'approved';
         this.correctionRemarks = '';
         this.correctionModalOpen = true;
@@ -630,7 +646,7 @@ class="space-y-8">
                                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                         <div class="min-w-0">
                                             <div class="flex flex-wrap items-center gap-1.5">
-                                                <span class="px-2 py-0.5 rounded bg-purple-600 text-white text-[9px] font-black uppercase tracking-wider">Post-Defence Corrected Manuscript</span>
+                                                <span class="px-2 py-0.5 rounded bg-purple-600 text-white text-[9px] font-black uppercase tracking-wider">{{ $d->isVivaPostPhase ? 'Post-Viva Corrected Thesis' : 'Post-Defence Corrected Manuscript' }}</span>
                                                 <span class="text-[10px] font-bold text-purple-800">v.0{{ $postSub->version }}</span>
                                                 @if($d->isRevisedPostDefence)
                                                     <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[9px] font-black uppercase">Revised Upload</span>
@@ -659,17 +675,20 @@ class="space-y-8">
                                         </div>
                                     </div>
 
-                                    @if(!$d->isInternalDefApproved)
+                                    @if(!$d->isInternalDefApproved || $d->isVivaPostPhase)
                                         <div class="pt-3 border-t border-purple-200/70 flex flex-wrap items-center justify-between gap-2">
-                                            <span class="text-[10px] font-bold text-purple-800">Verify corrections and advance candidate to Viva Voce or request changes.</span>
+                                            <span class="text-[10px] font-bold text-purple-800">
+                                                {{ $d->isVivaPostPhase ? 'Verify Post-Viva corrections and unlock permanent Final Thesis upload or request changes.' : 'Verify corrections and advance candidate to Viva Voce or request changes.' }}
+                                            </span>
                                             <button type="button"
                                                 @click="openCorrectionModal({
-                                                    actionUrl: '{{ route('milestones.review.update', $d->internalDefMilestone) }}',
+                                                    actionUrl: '{{ route('milestones.review.update', $d->activeCorrectionMilestone) }}',
                                                     studentName: {{ \Illuminate\Support\Js::from($studentUser?->name ?? 'Candidate') }},
                                                     thesisTitle: {{ \Illuminate\Support\Js::from($iThesis->title) }},
                                                     docName: {{ \Illuminate\Support\Js::from($postName) }},
                                                     docUrl: '{{ route('submissions.view', $postSub) }}',
-                                                    docDownloadUrl: '{{ route('submissions.view', [$postSub, 'download' => 1]) }}'
+                                                    docDownloadUrl: '{{ route('submissions.view', [$postSub, 'download' => 1]) }}',
+                                                    isViva: {{ $d->isVivaPostPhase ? 'true' : 'false' }}
                                                 })"
                                                 class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer shadow-xs">
                                                 Approve / Review Correction
@@ -680,8 +699,8 @@ class="space-y-8">
                             @elseif($d->isAwaitingCorrectionUpload)
                                 <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                     <div>
-                                        <span class="px-2 py-0.5 rounded bg-amber-200/80 text-amber-900 text-[9px] font-black uppercase tracking-wider">Post-Defence Stage</span>
-                                        <p class="text-xs font-bold text-amber-950 mt-1">Presentation concluded — awaiting student's corrected manuscript upload.</p>
+                                        <span class="px-2 py-0.5 rounded bg-amber-200/80 text-amber-900 text-[9px] font-black uppercase tracking-wider">{{ $d->isVivaPostPhase ? 'Post-Viva Stage' : 'Post-Defence Stage' }}</span>
+                                        <p class="text-xs font-bold text-amber-950 mt-1">{{ $d->isVivaPostPhase ? 'Viva Voce concluded — awaiting candidate\'s Post-Viva corrected thesis upload.' : 'Presentation concluded — awaiting student\'s corrected manuscript upload.' }}</p>
                                     </div>
                                     @if($studentUser)
                                         <button type="button"
@@ -690,8 +709,8 @@ class="space-y-8">
                                                 studentName: {{ \Illuminate\Support\Js::from($studentUser->name) }},
                                                 studentEmail: {{ \Illuminate\Support\Js::from($studentUser->email) }},
                                                 thesisTitle: {{ \Illuminate\Support\Js::from($iThesis->title) }},
-                                                defaultSubject: 'Reminder: Upload Post-Defence Corrected Thesis Manuscript',
-                                                defaultBody: 'Dear {{ addslashes($studentUser->name) }},\n\nFollowing your Internal Defence presentation, please remember to upload your corrected thesis manuscript on the Internal Defence milestone page so it can be reviewed and approved for Viva Voce.\n\nRegards,\nInternal Examiner'
+                                                defaultSubject: {{ \Illuminate\Support\Js::from($d->isVivaPostPhase ? 'Reminder: Upload Post-Viva Corrected Thesis Manuscript' : 'Reminder: Upload Post-Defence Corrected Thesis Manuscript') }},
+                                                defaultBody: {{ \Illuminate\Support\Js::from('Dear ' . $studentUser->name . ",\n\n" . ($d->isVivaPostPhase ? 'Following your Viva Voce defence, please remember to upload your Post-Viva corrected thesis manuscript on the Viva Voce milestone page so it can be reviewed and approved for Final Thesis archival.' : 'Following your Internal Defence presentation, please remember to upload your corrected thesis manuscript on the Internal Defence milestone page so it can be reviewed and approved for Viva Voce.') . "\n\nRegards,\nInternal Examiner") }}
                                             })"
                                             class="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer">
                                             Remind Student
@@ -1150,8 +1169,8 @@ class="space-y-8">
             <div x-show="correctionModalOpen" x-transition.scale.origin.bottom class="relative bg-white rounded-3xl shadow-2xl border border-slate-100 w-full max-w-xl p-6 sm:p-8 z-10 space-y-5">
                 <div class="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
                     <div>
-                        <p class="text-[10px] font-black uppercase tracking-widest text-purple-600">Internal Defence Clearance</p>
-                        <h3 class="text-lg font-black text-slate-900 mt-0.5">Verify Post-Defence Corrections</h3>
+                        <p class="text-[10px] font-black uppercase tracking-widest text-purple-600" x-text="correctionIsViva ? 'Post-Viva Clearance' : 'Internal Defence Clearance'"></p>
+                        <h3 class="text-lg font-black text-slate-900 mt-0.5" x-text="correctionIsViva ? 'Verify Post-Viva Corrections' : 'Verify Post-Defence Corrections'"></h3>
                         <p class="text-xs text-slate-500 mt-0.5" x-text="correctionStudentName + ' — ' + correctionThesisTitle"></p>
                     </div>
                     <button type="button" @click="correctionModalOpen = false" class="p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 cursor-pointer">
@@ -1182,7 +1201,7 @@ class="space-y-8">
                     <div>
                         <label class="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1.5">Examiner Decision</label>
                         <select name="decision" x-model="correctionDecision" required class="w-full rounded-xl border-slate-200 text-xs font-bold text-slate-800 py-2.5 focus:ring-purple-500 focus:border-purple-500">
-                            <option value="approved">Approve Corrected Thesis &amp; Advance Candidate to Viva</option>
+                            <option value="approved" x-text="correctionIsViva ? 'Approve Corrected Thesis & Unlock Final Thesis Upload' : 'Approve Corrected Thesis & Advance Candidate to Viva'"></option>
                             <option value="revision_required">Request Further Corrections</option>
                         </select>
                     </div>

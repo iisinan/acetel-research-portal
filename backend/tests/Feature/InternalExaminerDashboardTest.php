@@ -40,7 +40,9 @@ class InternalExaminerDashboardTest extends TestCase
     {
         $program = Program::first();
         $cohort = Cohort::first();
-        $level = Level::first();
+        $level = $postDefence
+            ? (Level::where('name', 'PhD')->first() ?? Level::first())
+            : Level::first();
 
         $examinerUser = User::factory()->create([
             'name' => 'Dr. Examiner One',

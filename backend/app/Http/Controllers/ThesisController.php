@@ -240,14 +240,71 @@ class ThesisController extends Controller
             'external_examiner_profile_id' => 'required|exists:external_examiner_profiles,id'
         ]);
         
-        // Ensure Admin or Program Coordinator
-        if (!Auth::user()->hasAnyRole(['Admin', 'Program Coordinator'])) {
+        $user = Auth::user();
+        // Ensure Admin or Scoped Program Coordinator
+        if (!$user || !$user->hasAnyRole(['Admin', 'Program Coordinator'])) {
             abort(403, 'Unauthorized action.');
+        }
+
+        if ($user->hasRole('Program Coordinator') && !$user->hasRole('Admin')) {
+            $thesis->loadMissing('student');
+            $student = $thesis->student;
+            $hasScope = $student && ($user->hasCoordinatorAccess($student) || $user->coordinatorProfiles()->where('program_id', $student->program_id)->exists());
+            if (!$hasScope) {
+                abort(403, 'Unauthorized: Student is outside your program coordination scope.');
+            }
         }
         
         $thesis->update([
             'external_examiner_profile_id' => $request->external_examiner_profile_id
         ]);
+
+        $examinerProfile = \App\Models\ExternalExaminerProfile::with('user')->find($request->external_examiner_profile_id);
+        if ($examinerProfile?->user_id) {
+            \App\Models\ExaminerAssignment::where('thesis_project_id', $thesis->id)
+                ->where('type', 'external_examiner')
+                ->where('examiner_id', '!=', $examinerProfile->user_id)
+                ->delete();
+
+            \App\Models\ExaminerAssignment::updateOrCreate([
+                'thesis_project_id' => $thesis->id,
+                'examiner_id' => $examinerProfile->user_id,
+                'type' => 'external_examiner',
+            ], [
+                'assigned_by' => $user->id,
+                'active' => true,
+            ]);
+
+            $vivaEvents = \App\Models\DefenceEvent::where('thesis_project_id', $thesis->id)
+                ->whereIn('type', ['external', 'external_defence', 'viva'])
+                ->get();
+            foreach ($vivaEvents as $ev) {
+                \App\Models\PanelMember::updateOrCreate([
+                    'defence_event_id' => $ev->id,
+                    'user_id' => $examinerProfile->user_id,
+                ], [
+                    'role' => 'examiner',
+                    'invitation_status' => 'accepted',
+                ]);
+            }
+        }
+
+        if ($thesis->student?->user_id) {
+            \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $thesis->student->user_id);
+        }
+        \Illuminate\Support\Facades\Cache::forget('admin_dashboard_m9_alerts');
+
+        $vivaMilestone = $thesis->milestones()
+            ->whereHas('template', fn($q) => $q->where('slug', 'viva')->orWhere('order', 7))
+            ->first();
+        if ($vivaMilestone) {
+            $exName = $examinerProfile?->user?->name ?? 'External Examiner';
+            $studentName = $thesis->student?->user?->name ?? 'Candidate';
+            app(\App\Services\MilestoneWorkflowService::class)->notifyUpdate(
+                $vivaMilestone,
+                "{$exName} was assigned as External Examiner for {$studentName} by {$user->name}."
+            );
+        }
         
         if ($request->wantsJson()) {
             return response()->json(['success' => true, 'message' => 'External Examiner assigned successfully.', 'thesis_id' => $thesis->id]);

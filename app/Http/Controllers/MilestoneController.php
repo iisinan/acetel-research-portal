@@ -510,11 +510,12 @@ class MilestoneController extends Controller
         }
 
         if ($isInternalDefence) {
-            // Internal defence: Conclude presentation session and transition candidate to post-defence corrections!
-            // Candidate must upload corrected thesis, which must be approved by the Internal Examiner to advance.
+            $requiresPostDefenceCorrection = $workflow->requiresPostDefenceCorrection($milestone);
             $workflow->concludeInternalDefencePresentation($milestone, $user);
 
-            $successMsg = "Internal defence presentation session concluded for {$studentName}. Candidate transitioned to Post-Defence Correction stage and notified to upload corrected thesis for Internal Examiner review.";
+            $successMsg = $requiresPostDefenceCorrection
+                ? "Internal defence presentation session concluded for {$studentName}. Candidate transitioned to Post-Defence Correction stage and notified to upload corrected thesis for Internal Examiner review."
+                : "Internal defence presentation ended for {$studentName} (MSc). Candidate passed and advanced directly to the next stage (Viva Voce) without post-defence correction re-upload.";
             if ($request->expectsJson()) {
                 return response()->json(['success' => true, 'message' => $successMsg]);
             }

@@ -58,11 +58,10 @@ Route::middleware('guest')->group(function () {
     
     Route::post('/login', [AuthController::class, 'login']);
 
-    Route::get('/register', [App\Http\Controllers\Auth\RegisteredUserController::class, 'create'])->name('register');
+    // Self-registration disabled — student accounts are provisioned by Admin / Program Coordinator only
+    Route::get('/register', [App\Http\Controllers\Auth\RegisteredUserController::class, 'create']);
     Route::post('/register', [App\Http\Controllers\Auth\RegisteredUserController::class, 'store']);
-    Route::post('/register/validate-step1', [App\Http\Controllers\Auth\RegisteredUserController::class, 'validateStep1'])->name('register.validate_step1');
-    
-    // Registration disabled - created by admin only
+    Route::post('/register/validate-step1', [App\Http\Controllers\Auth\RegisteredUserController::class, 'validateStep1']);
 });
 
 // Password Recovery & Reset (accessible by all users, including authenticated users and direct email link clicks)
@@ -157,6 +156,7 @@ Route::get('/run-migrations', function () {
     Route::post('/milestones/{milestone}/unlock', [MilestoneController::class, 'unlock'])->name('milestones.unlock');
     Route::post('/milestones/{milestone}/defence-date', [MilestoneController::class, 'setDefenceDate'])->name('milestones.set_defence_date');
     Route::post('/milestones/{milestone}/plagiarism', [MilestoneController::class, 'uploadMilestonePlagiarism'])->name('milestones.upload_plagiarism');
+    Route::post('/milestones/{milestone}/plagiarism-revision', [MilestoneController::class, 'requestPlagiarismRevision'])->name('milestones.plagiarism_revision');
     Route::post('/milestones/{milestone}/approve-date', [MilestoneController::class, 'approveDate'])->name('milestones.approve_date');
     Route::post('/milestones/{milestone}/quick-approve', [MilestoneController::class, 'quickApprove'])->name('milestones.quick_approve');
     Route::post('/milestones/{milestone}/accept-upload', [MilestoneController::class, 'acceptUpload'])->name('milestones.accept_upload');

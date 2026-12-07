@@ -20,8 +20,15 @@ use Illuminate\Support\Facades\DB;
 
 class RegisteredUserController extends Controller
 {
+    private function denySelfRegistration(): never
+    {
+        abort(403, 'Student self-registration is currently disabled. Please contact ACETEL Administration or your Program Coordinator.');
+    }
+
     public function create()
     {
+        $this->denySelfRegistration();
+
         $programs = \App\Models\Program::all();
         $levels = Level::all();
         $supervisors = SupervisorProfile::with('user')->get();
@@ -34,6 +41,8 @@ class RegisteredUserController extends Controller
 
     public function validateStep1(Request $request)
     {
+        $this->denySelfRegistration();
+
         $validator = \Illuminate\Support\Facades\Validator::make($request->all(), [
             'email' => 'required|string|email|max:255|unique:users',
             'matric_number' => ['required', 'string', 'max:255', 'unique:student_profiles,student_id_number', new \App\Rules\ValidMatricNumber],
@@ -51,6 +60,8 @@ class RegisteredUserController extends Controller
 
     public function store(Request $request)
     {
+        $this->denySelfRegistration();
+
         $validator = \Illuminate\Support\Facades\Validator::make($request->all(), [
             'name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',

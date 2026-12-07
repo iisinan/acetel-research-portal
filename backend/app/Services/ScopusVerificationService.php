@@ -54,12 +54,15 @@ class ScopusVerificationService
             return $this->fetchDoiDetails($cleanDoi);
         });
 
-        // Cross-reference authors with assigned supervisors
+        // Cross-reference authors with assigned supervisors (ALL assigned supervisors must be co-authors)
         $authors = $doiDetails['authors'] ?? [];
         $supervisorCheck = $this->matchSupervisorCoauthor($authors, $supervisors);
 
         $doiDetails['has_supervisor_coauthor'] = $supervisorCheck['matched'];
+        $doiDetails['has_all_supervisors'] = $supervisorCheck['has_all_supervisors'] ?? $supervisorCheck['matched'];
         $doiDetails['matched_supervisor_name'] = $supervisorCheck['supervisor'];
+        $doiDetails['matched_supervisors'] = $supervisorCheck['matched_supervisors'] ?? [];
+        $doiDetails['missing_supervisors'] = $supervisorCheck['missing_supervisors'] ?? [];
         $doiDetails['matched_author'] = $supervisorCheck['matched_author'];
         $doiDetails['supervisors_checked'] = $supervisorCheck['supervisors_checked'];
         $doiDetails['supervisor_match_message'] = $supervisorCheck['message'];
@@ -71,10 +74,11 @@ class ScopusVerificationService
             $doiDetails['status_label'] = 'Not Indexed in Scopus';
         } elseif (empty($supervisorCheck['supervisors_checked'])) {
             $doiDetails['status_label'] = 'Indexed in Scopus (No supervisors assigned to check)';
-        } elseif ($supervisorCheck['matched']) {
-            $doiDetails['status_label'] = "Indexed in Scopus & Co-authored with {$supervisorCheck['supervisor']}";
+        } elseif ($doiDetails['has_all_supervisors']) {
+            $doiDetails['status_label'] = "Indexed in Scopus & Co-authored with All Supervisors ({$supervisorCheck['supervisor']})";
         } else {
-            $doiDetails['status_label'] = 'Indexed in Scopus (Supervisor Co-authorship Missing)';
+            $missingStr = implode(', ', $doiDetails['missing_supervisors']);
+            $doiDetails['status_label'] = "Indexed in Scopus (Missing supervisor(s): {$missingStr})";
         }
 
         return $doiDetails;
@@ -264,13 +268,14 @@ class ScopusVerificationService
 
     /**
      * Cross-reference publication authors with assigned supervisors.
+     * Requires ALL assigned supervisors to appear in the publication author list.
      */
     public function matchSupervisorCoauthor(array $publicationAuthors, iterable $supervisors): array
     {
         $supervisorNames = [];
         foreach ($supervisors as $s) {
             $name = is_string($s) ? $s : ($s->user?->name ?? $s->name ?? null);
-            if ($name && !in_array($name, $supervisorNames)) {
+            if ($name && !in_array(trim($name), $supervisorNames, true)) {
                 $supervisorNames[] = trim($name);
             }
         }
@@ -278,8 +283,11 @@ class ScopusVerificationService
         if (empty($supervisorNames)) {
             return [
                 'matched' => false,
+                'has_all_supervisors' => false,
                 'supervisor' => null,
                 'matched_author' => null,
+                'matched_supervisors' => [],
+                'missing_supervisors' => [],
                 'supervisors_checked' => [],
                 'message' => 'No supervisors are assigned to this candidate for cross-referencing.',
             ];
@@ -288,8 +296,11 @@ class ScopusVerificationService
         if (empty($publicationAuthors)) {
             return [
                 'matched' => false,
+                'has_all_supervisors' => false,
                 'supervisor' => null,
                 'matched_author' => null,
+                'matched_supervisors' => [],
+                'missing_supervisors' => $supervisorNames,
                 'supervisors_checked' => $supervisorNames,
                 'message' => 'No authors could be retrieved from the DOI registry to cross-reference.',
             ];
@@ -307,98 +318,122 @@ class ScopusVerificationService
             }
         }
 
+        $matchedSupervisors = [];
+        $matchedNames = [];
+        $matchedAuthors = [];
+        $missingSupervisors = [];
+
         foreach ($supervisorNames as $rawSupName) {
-            $cleanSupName = $this->stripHonorifics($rawSupName);
-            $supTokens = $this->tokenizeName($cleanSupName);
-            if (empty($supTokens)) continue;
+            $matchedAuthor = $this->findAuthorMatchForSupervisor($normalizedAuthors, $rawSupName);
+            if ($matchedAuthor !== null) {
+                $matchedSupervisors[] = [
+                    'supervisor' => $rawSupName,
+                    'matched_author' => $matchedAuthor,
+                ];
+                $matchedNames[] = $rawSupName;
+                $matchedAuthors[] = $matchedAuthor;
+            } else {
+                $missingSupervisors[] = $rawSupName;
+            }
+        }
 
-            $supSurnameLast = end($supTokens);
-            $supSurnameFirst = $supTokens[0];
-            $allSupInitials = array_map(fn($t) => substr($t, 0, 1), $supTokens);
+        $hasAllSupervisors = !empty($supervisorNames) && empty($missingSupervisors);
+        $supListStr = implode(', ', $supervisorNames);
+        $missingListStr = implode(', ', $missingSupervisors);
 
-            foreach ($normalizedAuthors as $auth) {
-                $authTokens = $auth['tokens'];
+        if ($hasAllSupervisors) {
+            $message = "All assigned supervisors verified as co-authors ({$supListStr}).";
+        } elseif (!empty($matchedNames)) {
+            $matchedListStr = implode(', ', $matchedNames);
+            $message = "Matched: {$matchedListStr}. Missing required co-author(s): {$missingListStr}. All assigned supervisors must appear on the paper.";
+        } else {
+            $message = "None of the assigned supervisors ({$supListStr}) were found in the publication author list.";
+        }
 
-                foreach ([$supSurnameLast, $supSurnameFirst] as $candidateSurname) {
-                    if (strlen($candidateSurname) < 2) continue;
+        return [
+            'matched' => $hasAllSupervisors,
+            'has_all_supervisors' => $hasAllSupervisors,
+            'supervisor' => !empty($matchedNames) ? implode(', ', $matchedNames) : null,
+            'matched_author' => !empty($matchedAuthors) ? implode(', ', array_unique($matchedAuthors)) : null,
+            'matched_supervisors' => $matchedSupervisors,
+            'missing_supervisors' => $missingSupervisors,
+            'supervisors_checked' => $supervisorNames,
+            'message' => $message,
+        ];
+    }
 
-                    $surnameFound = false;
+    /**
+     * Find a matching publication author display name for a single supervisor, or null.
+     */
+    protected function findAuthorMatchForSupervisor(array $normalizedAuthors, string $rawSupName): ?string
+    {
+        $cleanSupName = $this->stripHonorifics($rawSupName);
+        $supTokens = $this->tokenizeName($cleanSupName);
+        if (empty($supTokens)) {
+            return null;
+        }
+
+        $supSurnameLast = end($supTokens);
+        $supSurnameFirst = $supTokens[0];
+        $allSupInitials = array_map(fn($t) => substr($t, 0, 1), $supTokens);
+
+        foreach ($normalizedAuthors as $auth) {
+            $authTokens = $auth['tokens'];
+
+            foreach ([$supSurnameLast, $supSurnameFirst] as $candidateSurname) {
+                if (strlen($candidateSurname) < 2) {
+                    continue;
+                }
+
+                $surnameFound = false;
+                foreach ($authTokens as $aToken) {
+                    if ($aToken === $candidateSurname || (strlen($candidateSurname) >= 4 && levenshtein($aToken, $candidateSurname) <= 1)) {
+                        $surnameFound = true;
+                        break;
+                    }
+                }
+
+                if (!$surnameFound) {
+                    continue;
+                }
+
+                $otherSupTokens = array_filter($supTokens, fn($t) => $t !== $candidateSurname);
+                if (empty($otherSupTokens)) {
+                    return $auth['raw'];
+                }
+
+                // Check for another full name token match
+                foreach ($otherSupTokens as $otherToken) {
+                    if (strlen($otherToken) < 2) {
+                        continue;
+                    }
                     foreach ($authTokens as $aToken) {
-                        if ($aToken === $candidateSurname || (strlen($candidateSurname) >= 4 && levenshtein($aToken, $candidateSurname) <= 1)) {
-                            $surnameFound = true;
-                            break;
+                        if ($aToken === $otherToken || (strlen($otherToken) >= 4 && levenshtein($aToken, $otherToken) <= 1)) {
+                            return $auth['raw'];
                         }
                     }
+                }
 
-                    if ($surnameFound) {
-                        $otherSupTokens = array_filter($supTokens, fn($t) => $t !== $candidateSurname);
-                        if (empty($otherSupTokens)) {
-                            return [
-                                'matched' => true,
-                                'supervisor' => $rawSupName,
-                                'matched_author' => $auth['raw'],
-                                'supervisors_checked' => $supervisorNames,
-                                'message' => "Supervisor {$rawSupName} verified as author ({$auth['raw']}).",
-                            ];
+                // Check for initials match (e.g. "O." for "Olufemi")
+                foreach ($otherSupTokens as $otherToken) {
+                    $initial = substr($otherToken, 0, 1);
+                    foreach ($authTokens as $aToken) {
+                        if (strlen($aToken) === 1 && $aToken === $initial) {
+                            return $auth['raw'];
                         }
+                    }
+                }
 
-                        // Check for another full name token match
-                        foreach ($otherSupTokens as $otherToken) {
-                            if (strlen($otherToken) < 2) continue;
-                            foreach ($authTokens as $aToken) {
-                                if ($aToken === $otherToken || (strlen($otherToken) >= 4 && levenshtein($aToken, $otherToken) <= 1)) {
-                                    return [
-                                        'matched' => true,
-                                        'supervisor' => $rawSupName,
-                                        'matched_author' => $auth['raw'],
-                                        'supervisors_checked' => $supervisorNames,
-                                        'message' => "Supervisor {$rawSupName} verified as author ({$auth['raw']}).",
-                                    ];
-                                }
-                            }
-                        }
-
-                        // Check for initials match (e.g. "O." for "Olufemi")
-                        foreach ($otherSupTokens as $otherToken) {
-                            $initial = substr($otherToken, 0, 1);
-                            foreach ($authTokens as $aToken) {
-                                if (strlen($aToken) === 1 && $aToken === $initial) {
-                                    return [
-                                        'matched' => true,
-                                        'supervisor' => $rawSupName,
-                                        'matched_author' => $auth['raw'],
-                                        'supervisors_checked' => $supervisorNames,
-                                        'message' => "Supervisor {$rawSupName} verified as author ({$auth['raw']}).",
-                                    ];
-                                }
-                            }
-                        }
-
-                        // Check for multiple initials (e.g. "I. O." for "Isaac Oludayo")
-                        foreach ($authTokens as $aToken) {
-                            if (strlen($aToken) <= 3 && in_array(substr($aToken, 0, 1), $allSupInitials)) {
-                                return [
-                                    'matched' => true,
-                                    'supervisor' => $rawSupName,
-                                    'matched_author' => $auth['raw'],
-                                    'supervisors_checked' => $supervisorNames,
-                                    'message' => "Supervisor {$rawSupName} verified as author ({$auth['raw']}).",
-                                ];
-                            }
-                        }
+                // Check for combined initials (e.g. "IO" / "I.O.")
+                foreach ($authTokens as $aToken) {
+                    if (strlen($aToken) <= 3 && in_array(substr($aToken, 0, 1), $allSupInitials, true)) {
+                        return $auth['raw'];
                     }
                 }
             }
         }
 
-        $supListStr = implode(', ', $supervisorNames);
-        return [
-            'matched' => false,
-            'supervisor' => null,
-            'matched_author' => null,
-            'supervisors_checked' => $supervisorNames,
-            'message' => "None of the assigned supervisors ({$supListStr}) were found in the publication author list.",
-        ];
+        return null;
     }
 
     /**

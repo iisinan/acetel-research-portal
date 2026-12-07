@@ -734,4 +734,189 @@ class InternalDefenceRedesignTest extends TestCase
 
         $this->assertTrue($workflow->isPostDefencePhase($milestone->fresh()));
     }
+
+    #[Test]
+    public function msc_student_who_passes_internal_defence_advances_immediately_without_post_defence_correction_reupload(): void
+    {
+        Notification::fake();
+        Mail::fake();
+
+        $mscLevel = Level::firstOrCreate(['name' => 'MSc']);
+        $mscProgram = Program::create([
+            'name' => 'Cybersecurity MSc',
+            'code' => 'CYBM-' . substr(uniqid(), -3),
+            'degree_type' => 'MSc',
+            'serial_number' => '33',
+        ]);
+
+        // Create MSc candidate at Internal Defence
+        [$mscStudentUser, , $mscThesis, $mscMilestone, $internalTpl] = $this->createCandidateAtInternalDefence($mscProgram, 'MscDirect');
+        $mscStudentUser->studentProfile->update(['level_id' => $mscLevel->id]);
+        $mscThesis->syncMilestones();
+        $vivaTpl = MilestoneTemplate::where('slug', 'viva')->firstOrFail();
+
+        $mscMilestone->update([
+            'status' => 'submitted',
+            'defence_date' => now()->format('Y-m-d'),
+            'defence_time' => '10:00:00',
+            'is_supervisor_approved' => true,
+        ]);
+
+        \App\Models\Submission::create([
+            'student_milestone_id' => $mscMilestone->id,
+            'submitted_by' => $mscStudentUser->id,
+            'type' => 'manuscript',
+            'file_url' => 'submissions/msc_internal.pdf',
+            'file_meta' => ['original_name' => 'msc_internal.pdf'],
+            'version' => 1,
+        ]);
+
+        $supUser = User::factory()->create(['is_active' => true]);
+        $supUser->assignRole('Supervisor');
+        $supProf = SupervisorProfile::create(['user_id' => $supUser->id, 'active' => true]);
+        SupervisionAssignment::create([
+            'thesis_project_id' => $mscThesis->id,
+            'supervisor_profile_id' => $supProf->id,
+            'role' => 'primary',
+            'status' => 'active',
+        ]);
+
+        $mscEvent = DefenceEvent::create([
+            'thesis_project_id' => $mscThesis->id,
+            'type' => 'internal',
+            'schedule_start' => now()->setHour(10),
+            'schedule_end' => now()->setHour(11),
+            'outcome' => 'pending',
+        ]);
+
+        $ex = User::factory()->create(['name' => 'Dr. MSc Examiner', 'is_active' => true]);
+        $ex->assignRole('Internal Examiner');
+        \App\Models\Evaluation::create([
+            'defence_event_id' => $mscEvent->id,
+            'evaluator_id' => $ex->id,
+            'score' => ['total' => 74, 'verdict' => 'pass'],
+            'recommendation' => 'pass',
+            'submitted_at' => now(),
+        ]);
+
+        $workflow = app(MilestoneWorkflowService::class);
+        $workflow->recordSupervisorReview($mscMilestone->fresh(), $supUser, 'approved');
+        $this->assertFalse($workflow->requiresPostDefenceCorrection($mscMilestone->fresh()));
+
+        // End presentation via single slot endpoint -> MSc advances immediately to Viva without post-defence corrections
+        $endRes = $this->actingAs($this->admin)
+            ->postJson(route('milestones.end_presentation', $mscMilestone->id));
+        $endRes->assertOk()->assertJson(['success' => true]);
+
+        $mscMilestone->refresh();
+        $mscThesis->refresh();
+        $vivaMilestone = $mscThesis->milestones()->where('milestone_template_id', $vivaTpl->id)->firstOrFail();
+
+        $this->assertEquals('approved', $mscMilestone->status);
+        $this->assertNotNull($mscMilestone->approved_at);
+        $this->assertFalse($workflow->isPostDefencePhase($mscMilestone));
+        $this->assertEmpty($mscMilestone->approvals['presentation_concluded'] ?? null);
+        $this->assertEquals('internal_passed', $mscThesis->status);
+        $this->assertEquals('pass', $mscEvent->fresh()->outcome);
+        $this->assertEquals('in_progress', $vivaMilestone->status);
+
+        $this->assertDatabaseHas('inbox_messages', [
+            'subject' => 'Internal defence Passed — Advanced to Viva Voce',
+        ]);
+
+        // Contrast: Batch session end with both an MSc (PASS via Admin override) and a PhD (PASS)
+        [$msc2User, , $msc2Thesis, $msc2Milestone] = $this->createCandidateAtInternalDefence($mscProgram, 'MscBatch');
+        $msc2User->studentProfile->update(['level_id' => $mscLevel->id]);
+        $msc2Thesis->syncMilestones();
+        $msc2Milestone->update([
+            'status' => 'submitted',
+            'defence_date' => now()->format('Y-m-d'),
+            'defence_time' => '11:00:00',
+            'is_supervisor_approved' => true,
+        ]);
+        \App\Models\Submission::create([
+            'student_milestone_id' => $msc2Milestone->id,
+            'submitted_by' => $msc2User->id,
+            'type' => 'manuscript',
+            'file_url' => 'submissions/msc2_internal.pdf',
+            'file_meta' => ['original_name' => 'msc2_internal.pdf'],
+            'version' => 1,
+        ]);
+        SupervisionAssignment::create([
+            'thesis_project_id' => $msc2Thesis->id,
+            'supervisor_profile_id' => $supProf->id,
+            'role' => 'primary',
+            'status' => 'active',
+        ]);
+        $workflow->recordSupervisorReview($msc2Milestone->fresh(), $supUser, 'approved');
+        $msc2Event = DefenceEvent::create([
+            'thesis_project_id' => $msc2Thesis->id,
+            'type' => 'internal',
+            'schedule_start' => now()->setHour(11),
+            'schedule_end' => now()->setHour(12),
+            'outcome' => 'fail',
+        ]);
+        $this->actingAs($this->admin)
+            ->postJson(route('milestones.override_grade', $msc2Milestone->id), ['verdict' => 'pass'])
+            ->assertOk();
+
+        // PhD candidate in the same batch session
+        [$phdUser, , $phdThesis, $phdMilestone] = $this->createCandidateAtInternalDefence($this->progA, 'PhdBatch');
+        $phdThesis->syncMilestones();
+        $phdMilestone->update([
+            'status' => 'submitted',
+            'defence_date' => now()->format('Y-m-d'),
+            'defence_time' => '12:00:00',
+            'is_supervisor_approved' => true,
+        ]);
+        \App\Models\Submission::create([
+            'student_milestone_id' => $phdMilestone->id,
+            'submitted_by' => $phdUser->id,
+            'type' => 'manuscript',
+            'file_url' => 'submissions/phd_internal.pdf',
+            'file_meta' => ['original_name' => 'phd_internal.pdf'],
+            'version' => 1,
+        ]);
+        SupervisionAssignment::create([
+            'thesis_project_id' => $phdThesis->id,
+            'supervisor_profile_id' => $supProf->id,
+            'role' => 'primary',
+            'status' => 'active',
+        ]);
+        $workflow->recordSupervisorReview($phdMilestone->fresh(), $supUser, 'approved');
+        $phdEvent = DefenceEvent::create([
+            'thesis_project_id' => $phdThesis->id,
+            'type' => 'internal',
+            'schedule_start' => now()->setHour(12),
+            'schedule_end' => now()->setHour(13),
+        ]);
+        \App\Models\Evaluation::create([
+            'defence_event_id' => $phdEvent->id,
+            'evaluator_id' => $ex->id,
+            'score' => ['total' => 70, 'verdict' => 'pass'],
+            'recommendation' => 'pass',
+            'submitted_at' => now(),
+        ]);
+
+        $batchRes = $this->actingAs($this->admin)
+            ->postJson(route('admin.milestone-templates.end-schedule', $internalTpl->id));
+        $batchRes->assertOk()->assertJson(['ok' => true]);
+
+        // MSc batch candidate advanced directly to Viva
+        $this->assertEquals('approved', $msc2Milestone->fresh()->status);
+        $this->assertFalse($workflow->isPostDefencePhase($msc2Milestone->fresh()));
+        $this->assertEquals('pass', $msc2Event->fresh()->outcome);
+        $this->assertEquals(
+            'in_progress',
+            $msc2Thesis->milestones()->where('milestone_template_id', $vivaTpl->id)->firstOrFail()->status
+        );
+
+        // PhD batch candidate still enters Post-Defence Correction stage
+        $this->assertEquals('in_progress', $phdMilestone->fresh()->status);
+        $this->assertTrue($workflow->isPostDefencePhase($phdMilestone->fresh()));
+        $this->assertNotEquals(
+            'in_progress',
+            $phdThesis->milestones()->where('milestone_template_id', $vivaTpl->id)->firstOrFail()->status
+        );
+    }
 }

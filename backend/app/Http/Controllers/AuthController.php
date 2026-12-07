@@ -22,22 +22,15 @@ class AuthController extends Controller
         $this->authService = $authService;
     }
 
-    public function register(RegisterRequest $request)
+    public function register(Request $request)
     {
-        $user = $this->authService->register($request->validated());
+        $message = 'Student self-registration is currently disabled. Please contact ACETEL Administration or your Program Coordinator.';
 
-        if ($request->wantsJson()) {
-            $token = $user->createToken('auth_token')->plainTextToken;
-            return response()->json([
-                'user' => $user,
-                'token' => $token,
-                'role' => $user->getRoleNames()->first()
-            ], 201);
+        if ($request->wantsJson() || $request->expectsJson() || $request->is('api/*')) {
+            return response()->json(['message' => $message], 403);
         }
 
-        Auth::login($user);
-        $this->recordLogin($request);
-        return $this->redirectBasedOnRole($user);
+        abort(403, $message);
     }
 
     public function login(LoginRequest $request)

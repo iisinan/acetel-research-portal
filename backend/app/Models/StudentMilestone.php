@@ -321,6 +321,81 @@ class StudentMilestone extends Model
             ];
         }
 
+        if ($slug === 'viva' || $this->template?->order == 7) {
+            $workflow = app(\App\Services\MilestoneWorkflowService::class);
+            $vivaStage = $workflow->getVivaStage($this);
+            $hasInitialDocs = $workflow->hasUploadedPresentation($this) && $workflow->hasCompliantVivaPublications($this);
+            $hasPlagiarism = $workflow->hasAdminPlagiarismUpload($this);
+            $hasExternalExaminer = !empty($this->thesis?->external_examiner_profile_id);
+            $isScheduled = !empty($this->defence_date);
+            $isGraded = $workflow->hasBeenGraded($this);
+            $gradeOutcome = $workflow->getAverageGradingOutcome($this);
+            $isPostViva = $workflow->isPostDefencePhase($this);
+            $hasPostVivaUpload = $workflow->hasPostDefenceSubmission($this);
+            $ieApproved = ($this->approvals['internal_examiner_review']['decision'] ?? null) === 'approved' || $vivaStage === 'awaiting_final_upload' || $this->status === 'approved';
+            $hasFinalThesis = $workflow->hasFinalVivaThesis($this);
+            $isApproved = $this->status === 'approved';
+
+            $tasks = [
+                [
+                    'id' => 'viva_initial_upload',
+                    'name' => 'Thesis PDF & Compulsory Scopus Paper(s)',
+                    'completed' => $hasInitialDocs || $isPostViva || $ieApproved || $isApproved,
+                    'details' => $hasInitialDocs ? 'Thesis manuscript & verified Scopus paper(s) submitted' : 'Upload thesis PDF + verified Scopus co-authored paper(s)',
+                    'action_type' => 'none',
+                ],
+                [
+                    'id' => 'viva_plagiarism',
+                    'name' => 'Admin Plagiarism Check & Report',
+                    'completed' => $hasPlagiarism || $isPostViva || $ieApproved || $isApproved,
+                    'details' => $hasPlagiarism ? 'Plagiarism report & similarity score uploaded by Admin' : 'Awaiting Admin plagiarism verification & upload',
+                    'action_type' => 'none',
+                ],
+                [
+                    'id' => 'viva_external_examiner',
+                    'name' => 'External Examiner Assigned',
+                    'completed' => $hasExternalExaminer || $isPostViva || $ieApproved || $isApproved,
+                    'details' => $hasExternalExaminer ? ('Assigned: ' . ($this->thesis?->externalExaminer?->user?->name ?? 'External Examiner')) : 'Admin or Program Coordinator assigns External Examiner',
+                    'action_type' => 'none',
+                ],
+                [
+                    'id' => 'viva_defence_ended',
+                    'name' => 'Viva Defence Scheduled & Concluded',
+                    'completed' => $isPostViva || $ieApproved || $isApproved,
+                    'details' => ($isPostViva || $ieApproved || $isApproved)
+                        ? 'Viva Voce defence passed & concluded'
+                        : ($isGraded ? ($gradeOutcome === 'pass' ? 'Evaluated PASS — awaiting Admin End Presentation' : 'Failed evaluation (repeat required)') : ($isScheduled ? 'Scheduled for ' . \Carbon\Carbon::parse($this->defence_date)->format('M d, Y') : 'Awaiting Admin Viva schedule')),
+                    'action_type' => 'none',
+                ],
+                [
+                    'id' => 'viva_post_corrections',
+                    'name' => 'Post-Viva Corrected Thesis & Internal Examiner Approval',
+                    'completed' => $ieApproved || $isApproved,
+                    'details' => ($ieApproved || $isApproved)
+                        ? 'Corrected Viva thesis approved by Internal Examiner'
+                        : ($hasPostVivaUpload ? 'Corrected Viva thesis uploaded — awaiting Internal Examiner approval' : 'Candidate uploads corrected thesis after Viva for Internal Examiner approval'),
+                    'action_type' => 'none',
+                ],
+                [
+                    'id' => 'viva_final_archival',
+                    'name' => 'Final Thesis Upload & Repository Archival',
+                    'completed' => ($hasFinalThesis && $isApproved),
+                    'details' => $isApproved ? 'Final thesis & Scopus papers permanently archived on ACETEL Scholar' : ($vivaStage === 'awaiting_final_upload' ? 'Action Required: Upload Final Version of Thesis for permanent repository archival' : 'Unlocks after Internal Examiner approves corrections'),
+                    'action_type' => 'none',
+                ],
+            ];
+            $completedTasks = count(array_filter($tasks, fn($t) => $t['completed']));
+            $percentage = $isApproved ? 100 : floor(($completedTasks / count($tasks)) * 100);
+
+            return [
+                'tasks' => $tasks,
+                'total' => count($tasks),
+                'completed' => $completedTasks,
+                'percentage' => $percentage,
+                'is_fully_complete' => $percentage == 100,
+            ];
+        }
+
         $tasks = [];
         $completedTasks = 0;
         
@@ -530,5 +605,11 @@ class StudentMilestone extends Model
             // Delete messages
             $milestone->messages()->delete();
         });
+    }
+
+    public function getVivaFinalUploadUnlockedAttribute(): bool
+    {
+        $approvals = $this->approvals ?? [];
+        return !empty($approvals['viva_final_upload_unlocked']);
     }
 }

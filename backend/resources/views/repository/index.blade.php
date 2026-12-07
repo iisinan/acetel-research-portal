@@ -468,21 +468,46 @@
                         <a href="{{ route('repository.index', ['search' => $thesis->keywords ?: $thesis->title]) }}" class="hover:underline">Related articles</a>
                         
                         @if($thesis->library_copy)
-                            <a href="#" @click.prevent="pdfUrl = '{{ route('repository.submissions.view', $thesis->library_copy) }}'; pdfTitle = '{{ addslashes($thesis->title) }}'; showPdfModal = true" class="ml-4 flex items-center gap-1 text-[#dd4b39] font-bold">
+                            <a href="#" @click.prevent="pdfUrl = '{{ route('repository.submissions.view', $thesis->library_copy) }}'; pdfTitle = {{ \Illuminate\Support\Js::from($thesis->title . ' — Official Final Thesis') }}; showPdfModal = true" class="ml-4 flex items-center gap-1 text-[#dd4b39] font-bold">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
-                                Read Document [PDF]
+                                Final Thesis [PDF]
                             </a>
                         @endif
                     </div>
+
+                    @if($thesis->published_papers->isNotEmpty())
+                        <div class="mt-2.5 flex flex-wrap items-center gap-2 text-[12px]">
+                            <span class="font-bold text-emerald-700 uppercase tracking-wider text-[10px]">Published Scopus {{ Str::plural('Paper', $thesis->published_papers->count()) }}:</span>
+                            @foreach($thesis->published_papers as $paper)
+                                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                                    <a href="#" @click.prevent="pdfUrl = '{{ route('repository.submissions.view', $paper) }}'; pdfTitle = {{ \Illuminate\Support\Js::from($paper->publication_title ?: ($paper->file_meta['original_name'] ?? 'Published Paper')) }}; showPdfModal = true"
+                                       class="hover:underline inline-flex items-center gap-1">
+                                        <span>{{ Str::limit($paper->publication_title ?: ($paper->file_meta['original_name'] ?? 'Scopus Paper'), 48) }}</span>
+                                        <span class="text-[10px] font-black text-emerald-700">[Paper PDF]</span>
+                                    </a>
+                                    @if($paper->doi)
+                                        <span class="text-emerald-300">|</span>
+                                        <a href="https://doi.org/{{ $paper->doi }}" target="_blank" rel="noopener noreferrer" class="text-[10px] font-mono text-indigo-700 hover:underline">DOI: {{ $paper->doi }}</a>
+                                    @endif
+                                </span>
+                            @endforeach
+                        </div>
+                    @endif
                 </div>
                 
                 <div class="pdf-indicator hidden sm:block">
                     @if($thesis->library_copy)
                         <div class="pdf-link-wrapper">
                             <span class="pdf-badge">[PDF]</span>
-                            <a href="#" @click.prevent="pdfUrl = '{{ route('repository.submissions.view', $thesis->library_copy) }}'; pdfTitle = '{{ addslashes($thesis->title) }}'; showPdfModal = true" class="pdf-domain">acetel.edu.ng</a>
+                            <a href="#" @click.prevent="pdfUrl = '{{ route('repository.submissions.view', $thesis->library_copy) }}'; pdfTitle = {{ \Illuminate\Support\Js::from($thesis->title . ' — Official Final Thesis') }}; showPdfModal = true" class="pdf-domain">Final Thesis</a>
                         </div>
                     @endif
+                    @foreach($thesis->published_papers->take(2) as $paper)
+                        <div class="pdf-link-wrapper mt-1">
+                            <span class="pdf-badge" style="background:#059669;">[SCOPUS]</span>
+                            <a href="#" @click.prevent="pdfUrl = '{{ route('repository.submissions.view', $paper) }}'; pdfTitle = {{ \Illuminate\Support\Js::from($paper->publication_title ?: 'Published Paper') }}; showPdfModal = true" class="pdf-domain">Paper {{ $loop->iteration }}</a>
+                        </div>
+                    @endforeach
                 </div>
             </div>
         @empty

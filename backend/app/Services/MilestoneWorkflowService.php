@@ -95,8 +95,8 @@ class MilestoneWorkflowService
             }
         }
 
-        // 3b. Internal Defence Post-Presentation Correction Gate
-        if ($this->isInternalDefence($milestone)) {
+        // 3b. Internal Defence Post-Presentation Correction Gate (PhD / non-MSc only; MSc advances directly on PASS)
+        if ($this->isInternalDefence($milestone) && $this->requiresPostDefenceCorrection($milestone)) {
             if (!$this->isPostDefencePhase($milestone)) {
                 return "Presentation Session Required: The Internal Defence presentation must be graded as PASS and ended by Admin before post-defence correction clearance.";
             }
@@ -105,9 +105,27 @@ class MilestoneWorkflowService
             }
         }
 
-        // 4. Authorization Check: Admin can approve all; Internal Examiner can approve internal_defence
-        $isInternalExaminerForThis = $this->isInternalDefence($milestone) &&
-            $this->isAssignedInternalExaminer($milestone, $user);
+        // 3c. Viva Multi-Stage Gate
+        if ($this->isViva($milestone) && !$user->hasRole('Admin')) {
+            $vivaStage = $this->getVivaStage($milestone);
+            if ($vivaStage !== 'completed') {
+                return match($vivaStage) {
+                    'awaiting_initial_submission' => 'Submission Required: Candidate must upload their Viva thesis PDF and compulsory Scopus-indexed co-authored publication(s).',
+                    'awaiting_plagiarism_check' => 'Plagiarism Audit Required: Admin must perform the plagiarism check and upload the report before proceeding.',
+                    'awaiting_external_examiner' => 'External Examiner Required: Admin or Program Coordinator must assign an External Examiner.',
+                    'awaiting_schedule' => 'Viva Schedule Required: Admin must schedule the candidate for Viva defence.',
+                    'scheduled' => 'Viva Defence Pending: Presentation session and External Examiner evaluation must be completed and concluded.',
+                    'awaiting_post_viva_corrections' => 'Post-Viva Corrections Required: Candidate must upload the corrected Viva thesis manuscript.',
+                    'awaiting_internal_examiner_approval' => 'Internal Examiner Approval Required: Assigned Internal Examiner must approve the corrected Viva thesis.',
+                    'awaiting_final_upload' => 'Final Thesis Required: Candidate must upload the Final Version of the thesis for permanent repository archival.',
+                    default => 'Viva requirements are not yet complete.',
+                };
+            }
+        }
+
+        // 4. Authorization Check: Admin can approve all; Internal Examiner can approve internal_defence or post-Viva corrections
+        $isInternalExaminerForThis = ($this->isInternalDefence($milestone) || ($this->isViva($milestone) && $this->getVivaStage($milestone) === 'awaiting_internal_examiner_approval'))
+            && $this->isAssignedInternalExaminer($milestone, $user);
 
         if ($role && $role !== 'Admin' && !$isInternalExaminerForThis) {
             return "Institutional Authority Required: Only an Administrator or assigned Internal Examiner can approve this milestone.";
@@ -202,6 +220,7 @@ class MilestoneWorkflowService
         'progress_report_1',
         'progress_report_2',
         'internal_defence',
+        'viva',
     ];
 
     /**
@@ -213,18 +232,195 @@ class MilestoneWorkflowService
     }
 
     /**
-     * Has the Internal Defence live presentation been concluded with a PASS grade by Admin,
+     * Is this the Final Viva milestone?
+     */
+    public function isViva(StudentMilestone $milestone): bool
+    {
+        return ($milestone->template?->slug === 'viva' || (int) ($milestone->template?->order ?? 0) === 7);
+    }
+
+    /**
+     * Count compliant Scopus-indexed publications co-authored with ALL assigned supervisors on this milestone.
+     */
+    public function getCompliantVivaPublicationsCount(StudentMilestone $milestone): int
+    {
+        $subs = $milestone->relationLoaded('submissions')
+            ? $milestone->submissions
+            : $milestone->submissions()->get();
+
+        $assignedSupervisors = $milestone->thesis?->getSupervisorNames() ?? [];
+
+        return $subs->where('type', 'publication')
+            ->where('is_scopus_indexed', true)
+            ->filter(function ($sub) use ($assignedSupervisors) {
+                if (empty($assignedSupervisors)) {
+                    return true;
+                }
+                return (bool) $sub->has_supervisor_coauthor;
+            })
+            ->count();
+    }
+
+    /**
+     * Has the candidate met the compulsory Scopus publication count for Viva (MSc: >= 1, PhD: >= 2)?
+     */
+    public function hasCompliantVivaPublications(StudentMilestone $milestone): bool
+    {
+        $student = $milestone->thesis?->student;
+        $requiredCount = $student ? $student->requiredPublicationsCount() : 1;
+
+        return $this->getCompliantVivaPublicationsCount($milestone) >= $requiredCount;
+    }
+
+    /**
+     * Has Admin uploaded an official plagiarism report & score for this milestone?
+     * (Distinct from the automated Turnitin simulation stub stored on initial upload.)
+     */
+    public function hasAdminPlagiarismUpload(StudentMilestone $milestone): bool
+    {
+        $subs = $milestone->relationLoaded('submissions')
+            ? $milestone->submissions
+            : $milestone->submissions()->get();
+
+        if ($subs->where('type', 'plagiarism_report')->isNotEmpty()) {
+            return true;
+        }
+
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+
+        if (!empty($approvals['plagiarism_certified'])) {
+            return true;
+        }
+
+        return $subs->contains(fn($s) => ($s->plagiarism_data['status'] ?? null) === 'certified' && !empty($s->plagiarism_data['report_path']));
+    }
+
+    /**
+     * Has the Viva milestone submitted its final archival thesis PDF?
+     */
+    public function hasFinalVivaThesis(StudentMilestone $milestone): bool
+    {
+        if (!$this->isViva($milestone)) {
+            return false;
+        }
+
+        $subs = $milestone->relationLoaded('submissions')
+            ? $milestone->submissions
+            : $milestone->submissions()->get();
+
+        return $subs->where('type', 'final_thesis')->isNotEmpty();
+    }
+
+    /**
+     * Resolve the current Viva sub-stage from concrete workflow state and approvals:
+     * awaiting_initial_submission | awaiting_plagiarism_check | awaiting_external_examiner |
+     * awaiting_schedule | scheduled | awaiting_post_viva_corrections |
+     * awaiting_internal_examiner_approval | awaiting_final_upload | completed
+     */
+    public function getVivaStage(StudentMilestone $milestone): string
+    {
+        if ($milestone->status === 'approved' || $this->hasFinalVivaThesis($milestone)) {
+            return 'completed';
+        }
+
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+
+        if (!empty($approvals['viva_final_upload_unlocked'])
+            || ($approvals['internal_examiner_review']['decision'] ?? null) === 'approved') {
+            return 'awaiting_final_upload';
+        }
+
+        $vivaConcluded = $this->isPostDefencePhase($milestone);
+        if ($vivaConcluded) {
+            $postSub = $this->getPostDefenceSubmission($milestone);
+            $ieDecision = $approvals['internal_examiner_review']['decision'] ?? null;
+            if ($postSub && $ieDecision !== 'revision_required') {
+                return 'awaiting_internal_examiner_approval';
+            }
+            return 'awaiting_post_viva_corrections';
+        }
+
+        $hasManuscript = $this->hasUploadedPresentation($milestone);
+        $hasPapers = $this->hasCompliantVivaPublications($milestone);
+        if (!$hasManuscript || !$hasPapers) {
+            return 'awaiting_initial_submission';
+        }
+
+        if (!$this->hasAdminPlagiarismUpload($milestone)) {
+            return 'awaiting_plagiarism_check';
+        }
+
+        if (empty($milestone->thesis?->external_examiner_profile_id)) {
+            return 'awaiting_external_examiner';
+        }
+
+        if (empty($milestone->defence_date)) {
+            return 'awaiting_schedule';
+        }
+
+        return 'scheduled';
+    }
+
+    /**
+     * Whether Viva is currently in a post-presentation phase (post-Viva corrections, IE approval, or final upload).
+     */
+    public function isVivaPostPresentationOrFinal(StudentMilestone $milestone): bool
+    {
+        return $this->isViva($milestone) && in_array($this->getVivaStage($milestone), [
+            'awaiting_post_viva_corrections',
+            'awaiting_internal_examiner_approval',
+            'awaiting_final_upload',
+            'completed',
+        ], true);
+    }
+
+    /**
+     * Has the live presentation (Internal Defence or Viva) been concluded with a PASS grade by Admin,
      * placing the student in the Post-Defence Correction stage?
      */
     public function isPostDefencePhase(StudentMilestone $milestone): bool
     {
-        if (!$this->isInternalDefence($milestone) || $milestone->status === 'approved') {
+        if ($milestone->status === 'approved') {
+            return false;
+        }
+
+        $isInternal = $this->isInternalDefence($milestone);
+        $isViva = $this->isViva($milestone);
+        if (!$isInternal && !$isViva) {
             return false;
         }
 
         $approvals = $milestone->approvals ?? [];
         if (is_string($approvals)) {
             $approvals = json_decode($approvals, true) ?: [];
+        }
+
+        if ($isViva) {
+            if (!empty($approvals['viva_final_upload_unlocked'])
+                || ($approvals['internal_examiner_review']['decision'] ?? null) === 'approved') {
+                return false;
+            }
+            if (!empty($approvals['presentation_concluded']) || !empty($approvals['viva_presentation_concluded'])) {
+                return true;
+            }
+
+            if ($milestone->relationLoaded('thesis') && $milestone->thesis && $milestone->thesis->relationLoaded('defenceEvents')) {
+                return $milestone->thesis->defenceEvents->whereIn('type', ['external', 'external_defence', 'viva'])->where('outcome', 'pass')->isNotEmpty();
+            }
+            if ($milestone->thesis_project_id) {
+                return \App\Models\DefenceEvent::where('thesis_project_id', $milestone->thesis_project_id)
+                    ->whereIn('type', ['external', 'external_defence', 'viva'])
+                    ->where('outcome', 'pass')
+                    ->exists();
+            }
+
+            return false;
         }
 
         if (!empty($approvals['presentation_concluded'])) {
@@ -320,6 +516,186 @@ class MilestoneWorkflowService
     }
 
     /**
+     * Conclude the Viva presentation session when the candidate scored PASS.
+     * Transitions the candidate into Post-Viva Corrections so they upload their corrected
+     * thesis manuscript for Internal Examiner approval before uploading the Final Thesis copy.
+     */
+    public function concludeVivaPresentation(StudentMilestone $milestone, ?\App\Models\User $admin = null): void
+    {
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+
+        $lastPreSubId = $milestone->submissions()->whereIn('type', ['manuscript', 'file'])->latest()->value('id');
+        $approvals['viva_presentation_concluded'] = [
+            'concluded_by' => $admin?->id ?? auth()->id(),
+            'concluded_by_name' => $admin?->name ?? auth()->user()?->name ?? 'Admin',
+            'concluded_at' => now()->toDateTimeString(),
+            'grading_outcome' => 'pass',
+            'last_pre_defence_submission_id' => $lastPreSubId,
+        ];
+        $approvals['presentation_concluded'] = $approvals['viva_presentation_concluded'];
+        unset($approvals['post_defence_submission_id'], $approvals['post_defence_submitted_at'], $approvals['internal_examiner_review'], $approvals['viva_final_upload_unlocked']);
+
+        $milestone->update([
+            'status' => 'in_progress',
+            'approvals' => $approvals,
+            'remark' => 'Viva Voce defence passed and concluded. Please upload your corrected Viva thesis manuscript for Internal Examiner review and approval.',
+        ]);
+
+        if ($milestone->thesis_project_id) {
+            \App\Models\DefenceEvent::where('thesis_project_id', $milestone->thesis_project_id)
+                ->whereIn('type', ['external', 'external_defence', 'viva'])
+                ->update(['outcome' => 'pass']);
+        }
+
+        $studentUserId = $milestone->thesis?->student?->user_id;
+        if ($studentUserId) {
+            \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $studentUserId);
+
+            try {
+                $studentName = $milestone->thesis?->student?->user?->name ?? 'Candidate';
+                $examinerName = $milestone->thesis?->internalExaminer?->user?->name ?? 'your assigned Internal Examiner';
+
+                $inboxMsg = \App\Models\InboxMessage::create([
+                    'sender_id' => $admin?->id ?? auth()->id() ?? $studentUserId,
+                    'subject' => 'Viva Defence Passed — Upload Corrected Thesis for Internal Examiner Review',
+                    'body' => "Dear {$studentName},\n\n"
+                        . "Congratulations! Your Final Viva Voce defence has been evaluated as PASS and concluded by Administration.\n\n"
+                        . "Next Step:\n"
+                        . "1. Incorporate all corrections raised during your Viva examination.\n"
+                        . "2. Upload the corrected thesis manuscript PDF on the Viva milestone page.\n"
+                        . "3. Once {$examinerName} approves your corrections, you will be prompted to upload your Final Version of the Thesis for permanent archival on the Digital Repository and ACETEL Scholar.\n\n"
+                        . "ACETEL Academic Portal",
+                    'delivery_method' => 'in_app',
+                ]);
+
+                $inboxMsg->recipients()->attach($studentUserId, [
+                    'id' => (string) \Illuminate\Support\Str::uuid(),
+                    'recipient_type' => 'to',
+                ]);
+
+                \App\Events\MessageReceived::dispatch($inboxMsg, $studentUserId);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning("Failed to send Viva post-defence inbox message: " . $e->getMessage());
+            }
+        }
+
+        $this->notifyUpdate(
+            $milestone,
+            "Viva Voce session concluded (PASS). Candidate must upload corrected thesis manuscript for Internal Examiner approval before Final Archival."
+        );
+    }
+
+    /**
+     * Reset Viva schedule & evaluation when candidate fails Viva (preserving verified Scopus papers).
+     */
+    public function resetVivaForRepeat(StudentMilestone $milestone, string $reason): void
+    {
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+        unset(
+            $approvals['viva_presentation_concluded'],
+            $approvals['presentation_concluded'],
+            $approvals['post_defence_submission_id'],
+            $approvals['post_defence_submitted_at'],
+            $approvals['internal_examiner_review'],
+            $approvals['viva_final_upload_unlocked'],
+            $approvals['admin_grade_override']
+        );
+        $approvals[] = [
+            'user_id' => auth()->id(),
+            'role' => 'ExaminerPanel',
+            'note' => $reason,
+            'approved_at' => now()->toDateTimeString(),
+            'verdict' => 'fail',
+        ];
+
+        $milestone->update([
+            'status' => 'revision_required',
+            'defence_date' => null,
+            'defence_time' => null,
+            'meeting_link' => null,
+            'approvals' => $approvals,
+            'remark' => "Viva Voce evaluation outcome: FAIL. Candidate must upload a revised thesis for rescheduling: {$reason}",
+        ]);
+
+        if ($milestone->thesis_project_id) {
+            $events = \App\Models\DefenceEvent::where('thesis_project_id', $milestone->thesis_project_id)
+                ->whereIn('type', ['external', 'external_defence', 'viva'])
+                ->get();
+
+            foreach ($events as $event) {
+                \App\Models\Evaluation::where('defence_event_id', $event->id)->delete();
+                \App\Models\PanelMember::where('defence_event_id', $event->id)->update(['is_present' => false]);
+                $event->update(['outcome' => 'fail', 'location' => null]);
+            }
+        }
+
+        $studentUserId = $milestone->thesis?->student?->user_id;
+        if ($studentUserId) {
+            \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $studentUserId);
+        }
+
+        $this->notifyUpdate($milestone, "Viva evaluation outcome: FAIL. {$reason}");
+    }
+
+    /**
+     * Notify all Admins when a candidate uploads initial Viva documentation requiring plagiarism check.
+     */
+    public function notifyAdminsOfVivaSubmission(StudentMilestone $milestone, \App\Models\User $studentUser): void
+    {
+        try {
+            $admins = \App\Models\User::role('Admin')->get();
+            if ($admins->isEmpty()) {
+                return;
+            }
+
+            $studentName = $studentUser->name ?? 'Candidate';
+            $matric = $milestone->thesis?->student?->student_id_number ?? 'N/A';
+            $pubCount = $this->getCompliantVivaPublicationsCount($milestone);
+            $subject = "New Viva Submission Ready for Plagiarism Audit: {$studentName} ({$matric})";
+            $body = "Dear Administrator,\n\n"
+                . "{$studentName} ({$matric}) has uploaded their Viva thesis manuscript along with {$pubCount} verified Scopus-indexed co-authored paper(s).\n\n"
+                . "Next Steps:\n"
+                . "1. Download & perform a plagiarism check on the submitted manuscript.\n"
+                . "2. Upload the plagiarism report PDF and similarity score on the candidate's Viva milestone page.\n"
+                . "3. Ensure an External Examiner is assigned (Admin or Program Coordinator) and schedule the Viva Defence.\n\n"
+                . "ACETEL Academic Portal";
+
+            $inboxMsg = \App\Models\InboxMessage::create([
+                'sender_id' => $studentUser->id,
+                'subject' => $subject,
+                'body' => $body,
+                'delivery_method' => 'both',
+            ]);
+
+            foreach ($admins as $adminUser) {
+                $inboxMsg->recipients()->attach($adminUser->id, [
+                    'id' => (string) \Illuminate\Support\Str::uuid(),
+                    'recipient_type' => 'to',
+                ]);
+                try {
+                    \App\Events\MessageReceived::dispatch($inboxMsg, $adminUser->id);
+                } catch (\Throwable $e) {
+                }
+                if (!empty($adminUser->email)) {
+                    try {
+                        $adminUser->notify(new \App\Notifications\NewInboxMessage($inboxMsg));
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning("Failed to email admin {$adminUser->email} on Viva submission: " . $e->getMessage());
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Failed to notify admins on Viva submission: " . $e->getMessage());
+        }
+    }
+
+    /**
      * Send an official Portal Inbox notification to the student when the Internal Examiner (or Admin)
      * approves or requests further revisions on the post-defence corrected thesis manuscript.
      */
@@ -336,17 +712,31 @@ class MilestoneWorkflowService
             $milestoneTitle = $milestone->template?->title ?? $milestone->template?->name ?? 'Internal Defence';
             $studentName = $milestone->thesis?->student?->user?->name ?? 'Candidate';
             $isApproved = $decision === 'approved';
+            $isVivaStage = $this->isViva($milestone);
 
-            $subject = $isApproved
-                ? "Post-Defence Corrections Approved: {$milestoneTitle} — Advanced to Viva Voce"
-                : "Post-Defence Revision Requested: {$milestoneTitle}";
+            if ($isVivaStage) {
+                $subject = $isApproved
+                    ? "Post-Viva Corrections Approved: Upload Final Thesis for Repository Archival"
+                    : "Post-Viva Revision Requested: {$milestoneTitle}";
 
-            $body = "Dear {$studentName},\n\n"
-                . ($isApproved
-                    ? "{$reviewer->name} has reviewed and APPROVED your post-defence corrected thesis manuscript for \"{$milestoneTitle}\".\n\nCongratulations! Your Internal Defence milestone is now officially completed and you have been advanced to Milestone 7 (Viva Voce)."
-                    : "{$reviewer->name} has reviewed your post-defence corrected thesis manuscript for \"{$milestoneTitle}\" and requested further corrections before final Viva clearance.\n\nPlease review the remarks below, update your manuscript, and re-upload your corrected thesis on the Internal Defence milestone page.")
-                . (!empty($remarks) ? "\n\nReviewer Remarks:\n\"{$remarks}\"" : '')
-                . "\n\nAcademic Portal Administration";
+                $body = "Dear {$studentName},\n\n"
+                    . ($isApproved
+                        ? "{$reviewer->name} has reviewed and APPROVED your corrected Viva thesis manuscript.\n\nPlease upload the Final Version of your thesis along with your finalized title, abstract, and keywords on the Viva milestone page. Once uploaded, your final thesis and verified Scopus-indexed published papers will be stored permanently on the Digital Repository and ACETEL Scholar."
+                        : "{$reviewer->name} has reviewed your corrected Viva thesis manuscript and requested further corrections before Final Archival clearance.\n\nPlease review the remarks below, update your manuscript, and re-upload on the Viva milestone page.")
+                    . (!empty($remarks) ? "\n\nReviewer Remarks:\n\"{$remarks}\"" : '')
+                    . "\n\nAcademic Portal Administration";
+            } else {
+                $subject = $isApproved
+                    ? "Post-Defence Corrections Approved: {$milestoneTitle} — Advanced to Viva Voce"
+                    : "Post-Defence Revision Requested: {$milestoneTitle}";
+
+                $body = "Dear {$studentName},\n\n"
+                    . ($isApproved
+                        ? "{$reviewer->name} has reviewed and APPROVED your post-defence corrected thesis manuscript for \"{$milestoneTitle}\".\n\nCongratulations! Your Internal Defence milestone is now officially completed and you have been advanced to Milestone 7 (Viva Voce)."
+                        : "{$reviewer->name} has reviewed your post-defence corrected thesis manuscript for \"{$milestoneTitle}\" and requested further corrections before final Viva clearance.\n\nPlease review the remarks below, update your manuscript, and re-upload your corrected thesis on the Internal Defence milestone page.")
+                    . (!empty($remarks) ? "\n\nReviewer Remarks:\n\"{$remarks}\"" : '')
+                    . "\n\nAcademic Portal Administration";
+            }
 
             $inboxMsg = \App\Models\InboxMessage::create([
                 'sender_id' => $reviewer->id,
@@ -400,11 +790,45 @@ class MilestoneWorkflowService
     }
 
     /**
+     * Whether Internal Defence requires a post-defence corrected thesis upload
+     * before advancing to the next stage (PhD requires it; MSc advances directly on PASS).
+     */
+    public function requiresPostDefenceCorrection(StudentMilestone $milestone): bool
+    {
+        if (!$this->isInternalDefence($milestone)) {
+            return false;
+        }
+
+        $milestone->loadMissing('thesis.student.level', 'thesis.student.program');
+
+        return !($milestone->thesis?->isMsc() ?? false);
+    }
+
+    /**
      * Conclude the Internal Defence live presentation session when the candidate scored PASS.
-     * Does NOT advance to Viva; transitions candidate to Post-Defence Correction stage.
+     * For MSc students, approves Internal Defence and advances immediately to the next stage (Viva Voce)
+     * without requiring a post-defence correction re-upload.
+     * For PhD (non-MSc) students, transitions candidate to the Post-Defence Correction stage.
      */
     public function concludeInternalDefencePresentation(StudentMilestone $milestone, ?\App\Models\User $admin = null): void
     {
+        if (!$this->requiresPostDefenceCorrection($milestone)) {
+            $adminName = $admin?->name ?? auth()->user()?->name ?? 'Admin';
+            $this->approveAndAdvance(
+                $milestone,
+                "Internal defence presentation passed and ended by {$adminName}. MSc candidate advanced directly to Viva Voce without post-defence correction re-upload."
+            );
+
+            if ($milestone->thesis_project_id) {
+                \App\Models\DefenceEvent::where('thesis_project_id', $milestone->thesis_project_id)
+                    ->where('type', 'internal')
+                    ->update(['outcome' => 'pass']);
+            }
+
+            $this->sendMscInternalDefenceDirectAdvanceInboxMessage($milestone, $admin);
+            return;
+        }
+
         $approvals = $milestone->approvals ?? [];
         if (is_string($approvals)) {
             $approvals = json_decode($approvals, true) ?: [];
@@ -471,6 +895,43 @@ class MilestoneWorkflowService
     }
 
     /**
+     * Notify an MSc candidate via in-app inbox that passing Internal Defence advanced them directly to Viva Voce.
+     */
+    private function sendMscInternalDefenceDirectAdvanceInboxMessage(StudentMilestone $milestone, ?\App\Models\User $admin = null): void
+    {
+        $milestone->loadMissing(['thesis.student.user', 'template']);
+        $studentUserId = $milestone->thesis?->student?->user_id;
+        if (!$studentUserId) {
+            return;
+        }
+
+        try {
+            $milestoneTitle = $milestone->template?->title ?? $milestone->template?->name ?? 'Internal Defence';
+            $studentName = $milestone->thesis?->student?->user?->name ?? 'Candidate';
+
+            $inboxMsg = \App\Models\InboxMessage::create([
+                'sender_id' => $admin?->id ?? auth()->id() ?? $studentUserId,
+                'subject' => "{$milestoneTitle} Passed — Advanced to Viva Voce",
+                'body' => "Dear {$studentName},\n\n"
+                        . "Congratulations! Your \"{$milestoneTitle}\" presentation session has been concluded with a PASS grade.\n\n"
+                        . "As an MSc candidate, no post-defence correction re-upload is required for this stage. Your Internal Defence milestone has been marked completed and you have been immediately advanced to Milestone 7 (Viva Voce).\n\n"
+                        . "Please visit your Milestones page to view your updated Viva Voce stage.\n\n"
+                        . "Academic Portal Administration",
+                'delivery_method' => 'in_app',
+            ]);
+
+            $inboxMsg->recipients()->attach($studentUserId, [
+                'id' => (string) \Illuminate\Support\Str::uuid(),
+                'recipient_type' => 'to',
+            ]);
+
+            \App\Events\MessageReceived::dispatch($inboxMsg, $studentUserId);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Failed to create inbox message on MSc internal defence advancement: " . $e->getMessage());
+        }
+    }
+
+    /**
      * Get any Administrator Pass/Fail grade override stored on this milestone.
      */
     public function getAdminGradeOverride(StudentMilestone $milestone): ?string
@@ -512,8 +973,9 @@ class MilestoneWorkflowService
         }
 
         // 1. Check in-memory eager loaded defenceEvents to avoid N+1 queries
+        $matchTypes = $type === 'external' ? ['external', 'external_defence', 'viva'] : [$type];
         if ($milestone->relationLoaded('thesis') && $milestone->thesis && $milestone->thesis->relationLoaded('defenceEvents')) {
-            $events = $milestone->thesis->defenceEvents->where('type', $type);
+            $events = $milestone->thesis->defenceEvents->whereIn('type', $matchTypes);
             $hasEvals = $events->contains(function ($e) {
                 if ($e->relationLoaded('evaluations')) {
                     return $e->evaluations->isNotEmpty();
@@ -525,7 +987,7 @@ class MilestoneWorkflowService
             }
         } else {
             $events = $milestone->thesis?->defenceEvents()
-                ->where('type', $type)
+                ->whereIn('type', $matchTypes)
                 ->withCount('evaluations')
                 ->get() ?? collect();
 
@@ -972,7 +1434,36 @@ class MilestoneWorkflowService
             return null;
         }
 
-        // Viva rules are handled separately.
+        if ($this->isViva($milestone)) {
+            $vivaStage = $this->getVivaStage($milestone);
+            if ($this->isPostDefencePhase($milestone)) {
+                return 'Viva presentation already concluded — awaiting post-Viva corrections and Internal Examiner approval';
+            }
+            if ($vivaStage === 'awaiting_final_upload') {
+                return 'Internal Examiner approved corrections — awaiting Final Thesis archival upload by candidate';
+            }
+            if (!$this->hasUploadedPresentation($milestone)) {
+                return 'Viva thesis manuscript has not been uploaded';
+            }
+            if (!$this->hasCompliantVivaPublications($milestone)) {
+                $reqPubs = $milestone->thesis?->student?->requiredPublicationsCount() ?? 1;
+                return "at least {$reqPubs} verified Scopus-indexed publication(s) co-authored by all supervisors required";
+            }
+            if (!$this->hasAdminPlagiarismUpload($milestone)) {
+                return 'Admin plagiarism check report has not been uploaded yet';
+            }
+            if (empty($milestone->thesis?->external_examiner_profile_id)) {
+                return 'External Examiner has not been assigned yet';
+            }
+            if (empty($milestone->defence_date)) {
+                return 'Viva defence date has not been scheduled by Admin';
+            }
+            if (!$this->hasBeenGraded($milestone)) {
+                return 'not yet evaluated by External Examiner / Viva panel';
+            }
+            return null;
+        }
+
         return null;
     }
 
@@ -1142,7 +1633,8 @@ class MilestoneWorkflowService
 
         $events = \App\Models\DefenceEvent::where('thesis_project_id', $milestone->thesis_project_id);
         if ($type) {
-            $events->where('type', $type);
+            $matchTypes = $type === 'external' ? ['external', 'external_defence', 'viva'] : [$type];
+            $events->whereIn('type', $matchTypes);
         }
         $events = $events->with('evaluations')->get();
 
@@ -1193,6 +1685,10 @@ class MilestoneWorkflowService
     {
         if ($this->isInternalDefence($milestone)) {
             $this->resetInternalDefenceForRepeat($milestone, $reason, true);
+            return;
+        }
+        if ($this->isViva($milestone)) {
+            $this->resetVivaForRepeat($milestone, $reason);
             return;
         }
 

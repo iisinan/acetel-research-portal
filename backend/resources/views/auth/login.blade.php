@@ -247,10 +247,9 @@
                 Browse Research Repository
             </a>
 
-            {{-- Register link --}}
-            <p class="mt-8 text-center text-sm text-slate-500">
-                Don't have an account?
-                <a href="{{ route('register') }}" class="font-bold text-green-600 hover:text-green-700 transition-colors">Register as Student</a>
+            {{-- Institutional account notice --}}
+            <p class="mt-8 text-center text-xs text-slate-500">
+                Accounts are provisioned exclusively by ACETEL Administration or your Program Coordinator.
             </p>
 
             {{-- Back to home --}}

@@ -151,51 +151,103 @@
                 <div class="space-y-10 animate-in-up">
                     <div class="flex items-center gap-5">
                         <div class="w-1.5 h-8 bg-blue-600 rounded-full shadow-premium"></div>
-                        <h2 class="text-[11px] font-black text-slate-950 uppercase tracking-[0.3em]">Verified Digital Artifacts</h2>
+                        <h2 class="text-[11px] font-black text-slate-950 uppercase tracking-[0.3em]">Permanent Repository Archives</h2>
                     </div>
 
-                    <div class="grid gap-6">
-                        @foreach($thesis->milestones->where('status', 'approved')->sortByDesc('template.order') as $milestone)
-                            @foreach($milestone->submissions as $submission)
-                                <div class="doc-unit p-5 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 sm:gap-10 group shadow-sm">
-                                    <div class="flex items-center gap-4 sm:gap-8 min-w-0 w-full sm:w-auto">
-                                        <div class="w-12 h-12 sm:w-16 sm:h-16 bg-slate-50 border border-slate-100 rounded-2xl flex items-center justify-center text-slate-400 group-hover:bg-blue-600 group-hover:text-white group-hover:border-blue-600 transition-all duration-500 shadow-sm shrink-0">
-                                            <svg class="w-6 h-6 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                                        </div>
-                                        <div class="min-w-0">
-                                            <p class="text-base sm:text-xl font-black text-slate-950 mb-1 leading-none tracking-tight">{{ $milestone->template->name }}</p>
-                                            @if($submission->description)
-                                                <p class="text-xs sm:text-sm font-semibold text-slate-500 mb-2 truncate" title="{{ $submission->description }}">{{ $submission->description }}</p>
-                                            @endif
-                                            <div class="flex flex-wrap items-center gap-2 sm:gap-3 mt-1">
-                                                <span class="px-2.5 py-0.5 sm:px-3 sm:py-1 bg-blue-50 text-blue-700 text-[8px] sm:text-[9px] font-black uppercase tracking-widest rounded-lg border border-blue-100">REV v{{ $submission->version }}</span>
-                                                <span class="text-[8px] sm:text-[9px] font-black uppercase tracking-widest text-slate-400">&bull; Verified</span>
-                                            </div>
-                                        </div>
-                                    </div>
+                    @php
+                        $finalThesisCopy = $thesis->library_copy;
+                        $publishedPapers = $thesis->published_papers;
+                    @endphp
 
-                                    <div class="flex items-center gap-4 w-full sm:w-auto shrink-0 relative z-20">
-                                        <button type="button"
-                                            @click.prevent="$dispatch('open-document-preview', {
-                                                url: '{{ route('repository.submissions.view', $submission) }}',
-                                                title: '{{ addslashes($submission->file_meta['original_name'] ?? 'Version ' . $submission->version) }}',
-                                                type: '{{ str_contains($submission->file_meta['mime_type'] ?? '', 'image/') ? 'image' : (($submission->file_meta['mime_type'] ?? '') === 'application/pdf' ? 'pdf' : 'other') }}'
-                                            })"
-                                            class="flex-1 sm:flex-none flex items-center justify-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-5 rounded-2xl sm:rounded-3xl bg-white text-slate-900 font-black text-[10px] uppercase tracking-widest hover:bg-slate-950 hover:text-white border border-slate-100 shadow-sm transition-all"
-                                            title="View Analysis">
-                                            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                                            Preview
-                                        </button>
-                                        <a href="{{ route('repository.submissions.view', $submission) }}" download
-                                           class="flex-1 sm:flex-none btn-premium flex items-center justify-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-5 rounded-2xl sm:rounded-3xl text-[10px] font-black uppercase tracking-widest transition-all"
-                                           title="Secure Download">
-                                            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                                            Export
-                                        </a>
+                    <div class="grid gap-6">
+                        @if($finalThesisCopy)
+                            <div class="doc-unit p-5 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 sm:gap-10 group shadow-sm border-emerald-200/80 bg-emerald-50/20">
+                                <div class="flex items-center gap-4 sm:gap-8 min-w-0 w-full sm:w-auto">
+                                    <div class="w-12 h-12 sm:w-16 sm:h-16 bg-emerald-600 border border-emerald-600 rounded-2xl flex items-center justify-center text-white transition-all duration-500 shadow-sm shrink-0">
+                                        <svg class="w-6 h-6 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+                                    </div>
+                                    <div class="min-w-0">
+                                        <p class="text-base sm:text-xl font-black text-slate-950 mb-1 leading-none tracking-tight">Official Final Thesis Copy</p>
+                                        <p class="text-xs sm:text-sm font-semibold text-slate-500 mb-2 truncate" title="{{ $finalThesisCopy->file_meta['original_name'] ?? 'Final Thesis PDF' }}">{{ $finalThesisCopy->file_meta['original_name'] ?? 'Final Approved Thesis.pdf' }}</p>
+                                        <div class="flex flex-wrap items-center gap-2 sm:gap-3 mt-1">
+                                            <span class="px-2.5 py-0.5 sm:px-3 sm:py-1 bg-emerald-100 text-emerald-800 text-[8px] sm:text-[9px] font-black uppercase tracking-widest rounded-lg border border-emerald-200">Permanent Final Version</span>
+                                            <span class="text-[8px] sm:text-[9px] font-black uppercase tracking-widest text-slate-400">&bull; REV v{{ $finalThesisCopy->version }} &bull; Verified Archival</span>
+                                        </div>
                                     </div>
                                 </div>
-                            @endforeach
+
+                                <div class="flex items-center gap-4 w-full sm:w-auto shrink-0 relative z-20">
+                                    <button type="button"
+                                        @click.prevent="$dispatch('open-document-preview', {
+                                            url: '{{ route('repository.submissions.view', $finalThesisCopy) }}',
+                                            title: {{ \Illuminate\Support\Js::from($finalThesisCopy->file_meta['original_name'] ?? 'Final Thesis Copy') }},
+                                            type: '{{ str_contains($finalThesisCopy->file_meta['mime_type'] ?? '', 'image/') ? 'image' : 'pdf' }}'
+                                        })"
+                                        class="flex-1 sm:flex-none flex items-center justify-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-5 rounded-2xl sm:rounded-3xl bg-white text-slate-900 font-black text-[10px] uppercase tracking-widest hover:bg-slate-950 hover:text-white border border-slate-100 shadow-sm transition-all cursor-pointer"
+                                        title="View Final Thesis">
+                                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                                        Preview
+                                    </button>
+                                    <a href="{{ route('repository.submissions.view', $finalThesisCopy) }}" download
+                                       class="flex-1 sm:flex-none btn-premium flex items-center justify-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-5 rounded-2xl sm:rounded-3xl text-[10px] font-black uppercase tracking-widest transition-all"
+                                       title="Download Final Thesis">
+                                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                                        Export
+                                    </a>
+                                </div>
+                            </div>
+                        @endif
+
+                        @foreach($publishedPapers as $paper)
+                            <div class="doc-unit p-5 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 sm:gap-10 group shadow-sm">
+                                <div class="flex items-center gap-4 sm:gap-8 min-w-0 w-full sm:w-auto">
+                                    <div class="w-12 h-12 sm:w-16 sm:h-16 bg-slate-50 border border-slate-100 rounded-2xl flex items-center justify-center text-slate-400 group-hover:bg-blue-600 group-hover:text-white group-hover:border-blue-600 transition-all duration-500 shadow-sm shrink-0">
+                                        <svg class="w-6 h-6 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                                    </div>
+                                    <div class="min-w-0">
+                                        <p class="text-base sm:text-xl font-black text-slate-950 mb-1 leading-snug tracking-tight">{{ $paper->publication_title ?: ($paper->file_meta['original_name'] ?? 'Published Research Paper') }}</p>
+                                        @if(!empty($paper->publication_authors))
+                                            <p class="text-xs font-semibold text-slate-500 mb-2 truncate">Authors: {{ collect($paper->publication_authors)->implode(', ') }}</p>
+                                        @endif
+                                        <div class="flex flex-wrap items-center gap-2 sm:gap-3 mt-1">
+                                            <span class="px-2.5 py-0.5 sm:px-3 sm:py-1 bg-blue-50 text-blue-700 text-[8px] sm:text-[9px] font-black uppercase tracking-widest rounded-lg border border-blue-100">Scopus Published Paper</span>
+                                            @if($paper->doi)
+                                                <a href="https://doi.org/{{ $paper->doi }}" target="_blank" rel="noopener noreferrer" class="text-[9px] font-mono font-bold text-indigo-600 hover:underline">DOI: {{ $paper->doi }}</a>
+                                            @endif
+                                            @if($paper->has_supervisor_coauthor)
+                                                <span class="text-[8px] sm:text-[9px] font-black uppercase tracking-widest text-emerald-600">&bull; Supervisors Co-Authored</span>
+                                            @endif
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="flex items-center gap-4 w-full sm:w-auto shrink-0 relative z-20">
+                                    <button type="button"
+                                        @click.prevent="$dispatch('open-document-preview', {
+                                            url: '{{ route('repository.submissions.view', $paper) }}',
+                                            title: {{ \Illuminate\Support\Js::from($paper->publication_title ?: ($paper->file_meta['original_name'] ?? 'Published Paper')) }},
+                                            type: '{{ str_contains($paper->file_meta['mime_type'] ?? '', 'image/') ? 'image' : 'pdf' }}'
+                                        })"
+                                        class="flex-1 sm:flex-none flex items-center justify-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-5 rounded-2xl sm:rounded-3xl bg-white text-slate-900 font-black text-[10px] uppercase tracking-widest hover:bg-slate-950 hover:text-white border border-slate-100 shadow-sm transition-all cursor-pointer"
+                                        title="View Published Paper">
+                                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                                        Preview
+                                    </button>
+                                    <a href="{{ route('repository.submissions.view', $paper) }}" download
+                                       class="flex-1 sm:flex-none btn-premium flex items-center justify-center gap-2.5 sm:gap-3 px-5 sm:px-8 py-3.5 sm:py-5 rounded-2xl sm:rounded-3xl text-[10px] font-black uppercase tracking-widest transition-all"
+                                       title="Download Published Paper">
+                                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                                        Export
+                                    </a>
+                                </div>
+                            </div>
                         @endforeach
+
+                        @if(!$finalThesisCopy && $publishedPapers->isEmpty())
+                            <div class="doc-unit p-6 text-center text-sm font-medium text-slate-500">
+                                Archival files are being prepared for institutional display.
+                            </div>
+                        @endif
                     </div>
                 </div>
             </div>

@@ -179,6 +179,28 @@ class MilestoneReviewController extends Controller
                     'reviewed_at' => now()->toDateTimeString(),
                 ];
                 $milestone->approvals = $approvals;
+
+                if ($this->workflowService->isViva($milestone)) {
+                    $approvals['viva_final_upload_unlocked'] = true;
+                    $approvals['viva_final_upload_unlocked_at'] = now()->toDateTimeString();
+                    $milestone->approvals = $approvals;
+                    $milestone->status = 'in_progress';
+                    $milestone->save();
+
+                    $this->workflowService->notifyPostDefenceReviewOutcome($milestone, $user, 'approved', $request->remarks);
+                    $this->workflowService->notifyUpdate($milestone, "{$approverRole} {$user->name} approved the Post-Viva corrected thesis for: {$template->name}. Final thesis upload is now unlocked.");
+
+                    $vivaSuccessMsg = 'Post-Viva corrected thesis approved! The candidate can now upload the permanent Final Thesis Version for repository archival.';
+                    if (str_contains((string) url()->previous(), '/milestones')) {
+                        return redirect()->route('milestones.index', [
+                            'thesis_id' => $milestone->thesis_project_id,
+                            'expanded' => $milestone->id,
+                        ])->with('success', $vivaSuccessMsg);
+                    }
+
+                    return redirect()->back()->with('success', $vivaSuccessMsg);
+                }
+
                 $milestone->status = 'approved';
                 $milestone->approved_at = now();
                 $milestone->date_approved_at = now();

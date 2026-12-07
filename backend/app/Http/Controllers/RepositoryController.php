@@ -13,9 +13,9 @@ class RepositoryController extends Controller
     public function index(Request $request)
     {
         $query = ThesisProject::publiclyVisible()
-            ->with(['student.user', 'student.program', 'milestones.template', 'milestones.submissions']);
+            ->with(['student.user', 'student.program', 'student.level', 'milestones.template', 'milestones.submissions', 'assignments.supervisor.user', 'externalExaminer.user']);
 
-        // Search Filter
+        // Search Filter (matches thesis title, abstract, keywords, candidate name, or published Scopus paper title/DOI/authors)
         if ($request->has('search') && !empty($request->search)) {
             $search = $request->get('search');
             $query->where(function($q) use ($search) {
@@ -24,6 +24,13 @@ class RepositoryController extends Controller
                   ->orWhere('keywords', 'like', "%{$search}%")
                   ->orWhereHas('student.user', function($u) use ($search) {
                       $u->where('name', 'like', "%{$search}%");
+                  })
+                  ->orWhereHas('milestones.submissions', function($sq) use ($search) {
+                      $sq->where('type', 'publication')
+                         ->where(function($pq) use ($search) {
+                             $pq->where('publication_title', 'like', "%{$search}%")
+                                ->orWhere('doi', 'like', "%{$search}%");
+                         });
                   });
             });
         }
@@ -68,13 +75,13 @@ class RepositoryController extends Controller
             abort(403, 'This thesis has not yet reached the institutional clearance level for public repository access.');
         }
 
-        $thesis->load(['student.user', 'student.program', 'milestones.template', 'milestones.submissions', 'assignments.supervisor.user']);
+        $thesis->load(['student.user', 'student.program', 'student.level', 'milestones.template', 'milestones.submissions', 'assignments.supervisor.user', 'externalExaminer.user']);
 
         return view('repository.show', compact('thesis'));
     }
 
     /**
-     * Securely serve a public submission artifact.
+     * Securely serve a permanent public archival artifact (Final Thesis Copy or Verified Published Paper).
      */
     public function viewSubmission(\App\Models\Submission $submission)
     {
@@ -84,10 +91,49 @@ class RepositoryController extends Controller
             abort(403, 'Unauthorized access to non-public artifact.');
         }
 
-        if (!\Illuminate\Support\Facades\Storage::disk('public')->exists($submission->file_url)) {
+        $libraryCopy = $thesis->library_copy;
+        $isLibraryCopy = $libraryCopy && (string) $libraryCopy->id === (string) $submission->id;
+        $isPublishedPaper = $submission->type === 'publication';
+
+        if (!$isLibraryCopy && !$isPublishedPaper) {
+            abort(403, 'This internal file is not available in the public repository.');
+        }
+
+        $fileUrl = $submission->file_url;
+        if (str_starts_with($fileUrl, 'http://') || str_starts_with($fileUrl, 'https://')) {
+            return redirect()->away($fileUrl);
+        }
+
+        $disks = array_values(array_unique(array_filter([
+            config('filesystems.default'),
+            'r2',
+            'public',
+            'local',
+        ])));
+
+        $foundDisk = null;
+        foreach ($disks as $diskName) {
+            try {
+                if (\Illuminate\Support\Facades\Storage::disk($diskName)->exists($fileUrl)) {
+                    $foundDisk = $diskName;
+                    break;
+                }
+            } catch (\Throwable $e) {
+                continue;
+            }
+        }
+
+        if (!$foundDisk) {
             abort(404, 'Artifact not found.');
         }
 
-        return \Illuminate\Support\Facades\Storage::disk('public')->response($submission->file_url, $submission->file_meta['original_name'] ?? 'artifact');
+        $filename = $submission->file_meta['original_name'] ?? basename($fileUrl) ?? 'artifact.pdf';
+        $mimeType = $submission->file_meta['mime_type'] ?? \Illuminate\Support\Facades\Storage::disk($foundDisk)->mimeType($fileUrl) ?? 'application/pdf';
+        $disposition = request()->boolean('download') ? 'attachment' : 'inline';
+
+        return \Illuminate\Support\Facades\Storage::disk($foundDisk)->response($fileUrl, $filename, [
+            'Content-Type' => $mimeType,
+            'Content-Disposition' => $disposition . '; filename="' . str_replace('"', '\"', $filename) . '"',
+        ]);
     }
 }

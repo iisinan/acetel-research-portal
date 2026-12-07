@@ -46,6 +46,13 @@ class StudentMilestonePolicy
                 ->exists()) {
                 return true;
             }
+            if ($milestone->thesis && $milestone->thesis->examinerAssignments()
+                ->where('examiner_id', $user->id)
+                ->where('type', 'external_examiner')
+                ->where('active', true)
+                ->exists()) {
+                return true;
+            }
         }
 
         // Appointed panel examiners can read submitted manuscripts ahead of grading
@@ -115,8 +122,10 @@ class StudentMilestonePolicy
         }
 
         if ($milestone->template->allow_defence_date) {
-            $isInternalDefence = ($milestone->template?->slug === 'internal_defence' || $milestone->template?->order == 6);
-            if (!$isInternalDefence && $milestone->defence_date && \Carbon\Carbon::parse($milestone->defence_date)->endOfDay()->isPast() && $milestone->status !== 'approved') {
+            $workflow = app(\App\Services\MilestoneWorkflowService::class);
+            $isInternalDefence = $workflow->isInternalDefence($milestone);
+            $isVivaPostPresentation = $workflow->isVivaPostPresentationOrFinal($milestone);
+            if (!$isInternalDefence && !$isVivaPostPresentation && $milestone->defence_date && \Carbon\Carbon::parse($milestone->defence_date)->endOfDay()->isPast() && $milestone->status !== 'approved') {
                 \Illuminate\Support\Facades\Log::warning("Policy Failed: Defence date past.");
                 return false;
             }

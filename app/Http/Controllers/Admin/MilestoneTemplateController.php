@@ -1400,7 +1400,7 @@ class MilestoneTemplateController extends Controller
             $query = \App\Models\StudentMilestone::where('milestone_template_id', $template->id)
                 ->whereNotNull('defence_date')
                 ->where('status', '!=', 'approved')
-                ->with(['template', 'thesis.student.user', 'thesis.student.program']);
+                ->with(['template', 'thesis.student.user', 'thesis.student.program', 'thesis.student.level']);
 
             $milestones = $query->get();
 
@@ -1413,6 +1413,8 @@ class MilestoneTemplateController extends Controller
             }
 
             $advanced = 0;
+            $directAdvanced = 0;
+            $postDefenceEntered = 0;
             $skipped = [];
 
             foreach ($milestones as $sm) {
@@ -1452,6 +1454,11 @@ class MilestoneTemplateController extends Controller
                 }
 
                 if ($workflow->isInternalDefence($sm)) {
+                    if ($workflow->requiresPostDefenceCorrection($sm)) {
+                        $postDefenceEntered++;
+                    } else {
+                        $directAdvanced++;
+                    }
                     $workflow->concludeInternalDefencePresentation($sm, auth()->user());
                     $advanced++;
                     continue;
@@ -1504,9 +1511,20 @@ class MilestoneTemplateController extends Controller
                     ->with('skipped_students', $skipped);
             }
 
-            $msg = ($template->slug === 'internal_defence' || $template->order == 6)
-                ? "Presentation session for {$sessionTitle} ended: {$advanced} student(s) passed presentation and entered the Post-Defence Correction stage (must submit corrected thesis for Internal Examiner approval before moving to Viva)."
-                : "Presentation session for {$sessionTitle} ended: {$advanced} student(s) advanced to the next milestone.";
+            if ($template->slug === 'internal_defence' || $template->order == 6) {
+                $parts = [];
+                if ($directAdvanced > 0) {
+                    $parts[] = "{$directAdvanced} MSc student(s) passed and advanced directly to Viva Voce without re-uploading corrections";
+                }
+                if ($postDefenceEntered > 0) {
+                    $parts[] = "{$postDefenceEntered} PhD student(s) passed presentation and entered the Post-Defence Correction stage (must submit corrected thesis for Internal Examiner approval before moving to Viva)";
+                }
+                $msg = !empty($parts)
+                    ? "Presentation session for {$sessionTitle} ended: " . implode('; ', $parts) . '.'
+                    : "Presentation session for {$sessionTitle} ended.";
+            } else {
+                $msg = "Presentation session for {$sessionTitle} ended: {$advanced} student(s) advanced to the next milestone.";
+            }
             if (count($skipped) > 0) {
                 $msg .= ' ' . count($skipped) . ' student(s) did not advance and had their ended session slot cleared until rescheduled.';
             }

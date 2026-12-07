@@ -192,7 +192,8 @@ class ThesisProject extends Model
     }
 
     /**
-     * Retrieve the final institutional library copy (PDF from Milestone 13).
+     * Retrieve the final institutional library copy (Final archival PDF from Viva / final archival milestone).
+     * Explicitly excludes publications, plagiarism reports, and slide decks.
      */
     public function getLibraryCopyAttribute()
     {
@@ -200,7 +201,51 @@ class ThesisProject extends Model
             ->whereHas('template', function ($t) { $t->where('is_final_archival', true); })
             ->first();
 
-        return $milestone?->submissions()->latest()->first();
+        if (!$milestone) {
+            return null;
+        }
+
+        $subs = $milestone->relationLoaded('submissions')
+            ? $milestone->submissions->sortByDesc('id')
+            : $milestone->submissions()->latest('id')->get();
+
+        return $subs->firstWhere('type', 'final_thesis')
+            ?? $subs->first(fn($s) => in_array($s->type, ['manuscript', 'file'], true));
+    }
+
+    /**
+     * Retrieve all verified Scopus-indexed co-authored published papers stored for repository display.
+     */
+    public function getPublishedPapersAttribute()
+    {
+        $milestones = $this->relationLoaded('milestones')
+            ? $this->milestones->sortByDesc(fn($m) => $m->template?->order ?? 0)
+            : $this->milestones()->with(['template', 'submissions'])->get()->sortByDesc(fn($m) => $m->template?->order ?? 0);
+
+        $papers = collect();
+        $seenKeys = [];
+
+        foreach ($milestones as $milestone) {
+            if ($milestone->status !== 'approved' && !($milestone->template?->is_final_archival)) {
+                continue;
+            }
+            $subs = $milestone->relationLoaded('submissions')
+                ? $milestone->submissions->sortByDesc('id')
+                : $milestone->submissions()->latest('id')->get();
+
+            foreach ($subs->where('type', 'publication') as $sub) {
+                $dedupKey = !empty($sub->doi)
+                    ? 'doi:' . strtolower(trim($sub->doi))
+                    : 'id:' . $sub->id;
+                if (isset($seenKeys[$dedupKey])) {
+                    continue;
+                }
+                $seenKeys[$dedupKey] = true;
+                $papers->push($sub);
+            }
+        }
+
+        return $papers->values();
     }
 
     public function isPhdAI(): bool
@@ -299,7 +344,7 @@ class ThesisProject extends Model
 
         $this->loadMissing('assignments.supervisor.user');
         foreach ($this->assignments as $assignment) {
-            if ($assignment->status !== 'inactive' && !empty($assignment->supervisor?->user?->name)) {
+            if (!in_array($assignment->status, ['inactive', 'completed', 'ended', 'terminated'], true) && !empty($assignment->supervisor?->user?->name)) {
                 $names[] = $assignment->supervisor->user->name;
             }
         }

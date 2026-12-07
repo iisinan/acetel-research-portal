@@ -77,6 +77,17 @@ class PresentationController extends Controller
                     $examinersToAttach = array_values(array_unique(array_merge($examinersToAttach, $assignedExIds)));
                 }
 
+                if ($template->slug === 'viva' && $sm->thesis) {
+                    if ($sm->thesis->externalExaminer && $sm->thesis->externalExaminer->user_id) {
+                        $examinersToAttach[] = $sm->thesis->externalExaminer->user_id;
+                    }
+                    $assignedExtIds = \App\Models\ExaminerAssignment::where('thesis_project_id', $sm->thesis->id)
+                        ->where('type', 'external_examiner')
+                        ->pluck('examiner_id')
+                        ->all();
+                    $examinersToAttach = array_values(array_unique(array_merge($examinersToAttach, $assignedExtIds)));
+                }
+
                 foreach ($examinersToAttach as $uId) {
                     \App\Models\PanelMember::firstOrCreate([
                         'defence_event_id' => $ev->id,

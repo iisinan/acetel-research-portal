@@ -95,8 +95,8 @@ class MilestoneWorkflowService
             }
         }
 
-        // 3b. Internal Defence Post-Presentation Correction Gate
-        if ($this->isInternalDefence($milestone)) {
+        // 3b. Internal Defence Post-Presentation Correction Gate (PhD / non-MSc only; MSc advances directly on PASS)
+        if ($this->isInternalDefence($milestone) && $this->requiresPostDefenceCorrection($milestone)) {
             if (!$this->isPostDefencePhase($milestone)) {
                 return "Presentation Session Required: The Internal Defence presentation must be graded as PASS and ended by Admin before post-defence correction clearance.";
             }
@@ -400,11 +400,45 @@ class MilestoneWorkflowService
     }
 
     /**
+     * Whether Internal Defence requires a post-defence corrected thesis upload
+     * before advancing to the next stage (PhD requires it; MSc advances directly on PASS).
+     */
+    public function requiresPostDefenceCorrection(StudentMilestone $milestone): bool
+    {
+        if (!$this->isInternalDefence($milestone)) {
+            return false;
+        }
+
+        $milestone->loadMissing('thesis.student.level', 'thesis.student.program');
+
+        return !($milestone->thesis?->isMsc() ?? false);
+    }
+
+    /**
      * Conclude the Internal Defence live presentation session when the candidate scored PASS.
-     * Does NOT advance to Viva; transitions candidate to Post-Defence Correction stage.
+     * For MSc students, approves Internal Defence and advances immediately to the next stage (Viva Voce)
+     * without requiring a post-defence correction re-upload.
+     * For PhD (non-MSc) students, transitions candidate to the Post-Defence Correction stage.
      */
     public function concludeInternalDefencePresentation(StudentMilestone $milestone, ?\App\Models\User $admin = null): void
     {
+        if (!$this->requiresPostDefenceCorrection($milestone)) {
+            $adminName = $admin?->name ?? auth()->user()?->name ?? 'Admin';
+            $this->approveAndAdvance(
+                $milestone,
+                "Internal defence presentation passed and ended by {$adminName}. MSc candidate advanced directly to Viva Voce without post-defence correction re-upload."
+            );
+
+            if ($milestone->thesis_project_id) {
+                \App\Models\DefenceEvent::where('thesis_project_id', $milestone->thesis_project_id)
+                    ->where('type', 'internal')
+                    ->update(['outcome' => 'pass']);
+            }
+
+            $this->sendMscInternalDefenceDirectAdvanceInboxMessage($milestone, $admin);
+            return;
+        }
+
         $approvals = $milestone->approvals ?? [];
         if (is_string($approvals)) {
             $approvals = json_decode($approvals, true) ?: [];
@@ -468,6 +502,43 @@ class MilestoneWorkflowService
             $milestone,
             "Internal defence presentation session concluded (PASS). Candidate must now upload the corrected thesis manuscript for Internal Examiner review and approval to advance to Viva."
         );
+    }
+
+    /**
+     * Notify an MSc candidate via in-app inbox that passing Internal Defence advanced them directly to Viva Voce.
+     */
+    private function sendMscInternalDefenceDirectAdvanceInboxMessage(StudentMilestone $milestone, ?\App\Models\User $admin = null): void
+    {
+        $milestone->loadMissing(['thesis.student.user', 'template']);
+        $studentUserId = $milestone->thesis?->student?->user_id;
+        if (!$studentUserId) {
+            return;
+        }
+
+        try {
+            $milestoneTitle = $milestone->template?->title ?? $milestone->template?->name ?? 'Internal Defence';
+            $studentName = $milestone->thesis?->student?->user?->name ?? 'Candidate';
+
+            $inboxMsg = \App\Models\InboxMessage::create([
+                'sender_id' => $admin?->id ?? auth()->id() ?? $studentUserId,
+                'subject' => "{$milestoneTitle} Passed — Advanced to Viva Voce",
+                'body' => "Dear {$studentName},\n\n"
+                        . "Congratulations! Your \"{$milestoneTitle}\" presentation session has been concluded with a PASS grade.\n\n"
+                        . "As an MSc candidate, no post-defence correction re-upload is required for this stage. Your Internal Defence milestone has been marked completed and you have been immediately advanced to Milestone 7 (Viva Voce).\n\n"
+                        . "Please visit your Milestones page to view your updated Viva Voce stage.\n\n"
+                        . "Academic Portal Administration",
+                'delivery_method' => 'in_app',
+            ]);
+
+            $inboxMsg->recipients()->attach($studentUserId, [
+                'id' => (string) \Illuminate\Support\Str::uuid(),
+                'recipient_type' => 'to',
+            ]);
+
+            \App\Events\MessageReceived::dispatch($inboxMsg, $studentUserId);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Failed to create inbox message on MSc internal defence advancement: " . $e->getMessage());
+        }
     }
 
     /**

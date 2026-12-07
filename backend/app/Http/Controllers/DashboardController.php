@@ -482,6 +482,8 @@ class DashboardController extends Controller
                         ->whereHas('template', function($q) {
                             $q->where('slug', 'internal_defence')
                               ->orWhere('order', 6)
+                              ->orWhere('slug', 'viva')
+                              ->orWhere('order', 7)
                               ->orWhereJsonContains('required_approvers', 'Internal Examiner');
                         })
                         ->whereNotNull('submitted_at')
@@ -668,7 +670,10 @@ class DashboardController extends Controller
                 ->whereHas('template', function($q) use ($roleName) {
                     $q->whereJsonContains('required_approvers', $roleName);
                     if ($roleName === 'Internal Examiner') {
-                        $q->orWhere('slug', 'internal_defence')->orWhere('order', 6);
+                        $q->orWhere('slug', 'internal_defence')
+                          ->orWhere('order', 6)
+                          ->orWhere('slug', 'viva')
+                          ->orWhere('order', 7);
                     }
                 })
                 ->whereNotNull('submitted_at')
@@ -838,11 +843,11 @@ class DashboardController extends Controller
                 ->get();
         });
             
-        // M9 Alerts (Students who just reached or submitted Milestone 9)
+        // Viva / Final Archival Alerts (Admin Action Queue)
         $data['m9Alerts'] = \Illuminate\Support\Facades\Cache::remember('admin_dashboard_m9_alerts', 60, function() {
-            return \App\Models\StudentMilestone::with(['thesis.student.user', 'template'])
+            return \App\Models\StudentMilestone::with(['thesis.student.user', 'thesis.externalExaminer.user', 'template', 'submissions'])
                 ->whereHas('template', function ($q) {
-                    $q->where('order', 9)->orWhere('is_final_archival', true);
+                    $q->where('slug', 'viva')->orWhere('order', 7)->orWhere('is_final_archival', true);
                 })
                 ->whereIn('status', ['submitted', 'in_progress', 'revision_required'])
                 ->orderByDesc('updated_at')
@@ -944,9 +949,9 @@ class DashboardController extends Controller
 
             $workflow = app(\App\Services\MilestoneWorkflowService::class);
 
-            // Internal Examiner: reviews post-defence corrected thesis ONLY after presentation session has been concluded
+            // Internal Examiner: reviews post-defence corrected thesis (Internal Defence OR Viva) ONLY after presentation session has been concluded
             if ($role === 'Internal Examiner') {
-                if ($workflow->isInternalDefence($milestone)) {
+                if ($workflow->isInternalDefence($milestone) || $workflow->isViva($milestone)) {
                     if (!$workflow->isPostDefencePhase($milestone)) {
                         return false;
                     }

@@ -51,8 +51,8 @@
                     </span>
                 </div>
                 <div>
-                    <h3 class="text-xl font-black text-slate-900 tracking-tight">Final Archival (M9) Alerts</h3>
-                    <p class="text-sm font-medium text-slate-500 mt-1">There are {{ $m9Alerts->count() }} students awaiting institutional clearance at the final graduation phase.</p>
+                    <h3 class="text-xl font-black text-slate-900 tracking-tight">Viva Voce &amp; Final Archival Alerts</h3>
+                    <p class="text-sm font-medium text-slate-500 mt-1">There are {{ $m9Alerts->count() }} {{ Str::plural('candidate', $m9Alerts->count()) }} requiring Viva plagiarism review, External Examiner assignment, scheduling, or final archival attention.</p>
                 </div>
             </div>
 
@@ -75,12 +75,25 @@
                         <span class="text-[10px] font-black uppercase tracking-widest text-slate-500">Action Required</span>
                     </div>
                     <div class="max-h-[350px] overflow-y-auto custom-scrollbar divide-y divide-slate-50">
+                        @php $alertWorkflow = app(\App\Services\MilestoneWorkflowService::class); @endphp
                         @foreach($m9Alerts as $alert)
+                        @php
+                            $vivaStage = $alertWorkflow->getVivaStage($alert);
+                            $stageBadgeText = match ($vivaStage) {
+                                'awaiting_plagiarism_check' => 'Plagiarism Check Needed',
+                                'awaiting_external_examiner' => 'Assign External Examiner',
+                                'awaiting_schedule' => 'Ready to Schedule Viva',
+                                'scheduled' => 'Viva Scheduled',
+                                'awaiting_post_viva_corrections' => 'Post-Viva Corrections',
+                                'awaiting_final_upload' => 'Final Thesis Pending',
+                                default => str_replace('_', ' ', $alert->status),
+                            };
+                        @endphp
                         <div class="px-6 py-5 hover:bg-amber-50 transition-colors group/alert relative">
                             <a href="{{ route('milestones.index', ['thesis_id' => $alert->thesis?->id ?? 0]) }}#milestone-{{$alert->id}}">
-                                <div class="flex items-center justify-between mb-2">
+                                <div class="flex items-center justify-between mb-2 gap-2">
                                     <span class="font-black text-slate-800 text-sm tracking-tight">{{ $alert->thesis?->student?->user?->name ?? 'Student' }}</span>
-                                    <span class="text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-md {{ $alert->status === 'submitted' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700' }}">{{ str_replace('_', ' ', $alert->status) }}</span>
+                                    <span class="text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-md {{ $vivaStage === 'awaiting_plagiarism_check' ? 'bg-amber-100 text-amber-800' : ($vivaStage === 'awaiting_schedule' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-700') }}">{{ $stageBadgeText }}</span>
                                 </div>
                                 <span class="text-xs text-slate-500 font-medium line-clamp-1 italic pr-12">{{ $alert->thesis?->title ?? 'Unknown Thesis' }}</span>
                                 <div class="text-[9px] uppercase font-bold text-slate-400 tracking-widest mt-3 flex items-center gap-2">
@@ -88,11 +101,6 @@
                                     Updated {{ $alert->updated_at->diffForHumans() }}
                                 </div>
                             </a>
-
-                            {{-- Admin Quick Approve --}}
-                            <button type="button" @click.stop="quickApprove('{{ $alert->id }}', $el)" class="absolute right-6 bottom-5 p-2.5 bg-amber-600 text-white rounded-xl shadow-lg shadow-amber-600/30 opacity-100 md:opacity-0 md:group-hover/alert:opacity-100 md:translate-x-4 md:group-hover/alert:translate-x-0 transition-all duration-300" title="Quick Approve">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
-                            </button>
                         </div>
                         @endforeach
                     </div>

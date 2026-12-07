@@ -3,7 +3,8 @@
     $slug = $milestone->template?->slug;
     $isSeminar = ($slug === 'seminar_as_a_course');
     $isInternalDefence = ($slug === 'internal_defence' || $milestone->template?->order == 6);
-    $isPresentationMilestone = in_array($slug, ['seminar_as_a_course', 'proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence']) || $isInternalDefence;
+    $isViva = ($slug === 'viva' || $milestone->template?->order == 7);
+    $isPresentationMilestone = in_array($slug, ['seminar_as_a_course', 'proposal_defence', 'progress_report_1', 'progress_report_2', 'internal_defence', 'viva']) || $isInternalDefence || $isViva;
 @endphp
 
 @if($isPresentationMilestone)
@@ -16,8 +17,9 @@
         $isConducted = $hasSchedule && ($defenceDate->startOfDay()->lte(now()->startOfDay()) || $workflow->hasBeenGraded($milestone));
         $isGraded = $workflow->hasBeenGraded($milestone);
         $isApproved = ($milestone->status === 'approved');
-        $isPostDefence = $isInternalDefence && $workflow->isPostDefencePhase($milestone);
-        $postDefenceSub = $isInternalDefence ? $workflow->getPostDefenceSubmission($milestone) : null;
+        $requiresPostDefCorrection = $isInternalDefence && $workflow->requiresPostDefenceCorrection($milestone);
+        $isPostDefence = $requiresPostDefCorrection && $workflow->isPostDefencePhase($milestone);
+        $postDefenceSub = $requiresPostDefCorrection ? $workflow->getPostDefenceSubmission($milestone) : null;
         $hasPostDefenceSub = $postDefenceSub !== null;
         $postDefenceUrl = $postDefenceSub ? route('submissions.view', $postDefenceSub) : null;
         $ieDecision = $milestone->approvals['internal_examiner_review']['decision'] ?? null;
@@ -49,7 +51,8 @@
             'progress_report_1' => 'progress_report_1',
             'progress_report_2' => 'progress_report_2',
             'internal_defence' => 'internal',
-            default => $isInternalDefence ? 'internal' : null
+            'viva' => 'external',
+            default => $isInternalDefence ? 'internal' : ($isViva ? 'external' : null)
         };
         $checklistEvent = $checklistEventType && $milestone->thesis 
             ? $milestone->thesis->defenceEvents->firstWhere('type', $checklistEventType) 
@@ -62,19 +65,44 @@
             ? (int) round($checklistInternalScores->avg())
             : null;
 
-        $totalSteps = $isSeminar ? 3 : ($isInternalDefence ? 6 : 5);
+        $vivaStage = $isViva ? $workflow->getVivaStage($milestone) : null;
+        $vivaRequiredPubs = $isViva ? ($milestone->thesis?->student?->requiredPublicationsCount() ?? 1) : 0;
+        $vivaCompliantPubs = $isViva ? $workflow->getCompliantVivaPublicationsCount($milestone) : 0;
+        $vivaHasInitialDocs = $isViva && $milestone->submissions->whereIn('type', ['manuscript', 'file', 'post_defence'])->isNotEmpty();
+        $vivaHasPubs = $isViva && $vivaCompliantPubs >= $vivaRequiredPubs;
+        $vivaHasPlagiarism = $isViva && $workflow->hasAdminPlagiarismUpload($milestone);
+        $vivaExtExaminer = $isViva ? ($milestone->thesis?->externalExaminer ?? $milestone->thesis?->examinerAssignments?->where('type', 'external_examiner')->first()?->examiner) : null;
+        $vivaHasExaminer = (bool) $vivaExtExaminer;
+        $vivaExtExaminerName = $vivaExtExaminer?->user?->name ?? $vivaExtExaminer?->name;
+        $vivaHasPostSub = $isViva && $workflow->getPostDefenceSubmission($milestone) !== null;
+        $vivaIeDecision = $isViva ? ($milestone->approvals['internal_examiner_review']['decision'] ?? null) : null;
+        $vivaFinalUnlocked = $isViva && (bool) $milestone->viva_final_upload_unlocked;
+        $vivaHasFinalThesis = $isViva && $workflow->hasFinalVivaThesis($milestone);
+
+        $totalSteps = $isSeminar ? 3 : ($isViva ? 6 : ($isInternalDefence ? ($requiresPostDefCorrection ? 6 : 4) : 5));
         $completedSteps = 0;
         if ($isSeminar) {
             if ($hasSchedule) $completedSteps++;
             if ($isGraded) $completedSteps++;
             if ($isApproved) $completedSteps++;
+        } elseif ($isViva) {
+            if (($vivaHasInitialDocs && $vivaHasPubs) || $isApproved) $completedSteps++;
+            if ($vivaHasPlagiarism || $isApproved) $completedSteps++;
+            if ($vivaHasExaminer || $isApproved) $completedSteps++;
+            if (($hasSchedule && $isGraded && $isPass) || in_array($vivaStage, ['awaiting_post_viva_corrections', 'awaiting_final_upload', 'completed'], true) || $isApproved) $completedSteps++;
+            if (($vivaFinalUnlocked || $isApproved) || ($vivaHasPostSub && $vivaIeDecision === 'approved')) $completedSteps++;
+            if ($vivaHasFinalThesis || $isApproved) $completedSteps++;
         } elseif ($isInternalDefence) {
             if ($hasPpt || $isPostDefence || $isApproved) $completedSteps++;
             if ($isSupervisorApproved || $isPostDefence || $isApproved) $completedSteps++;
             if (($isGraded && $isPass) || $isPostDefence || $isApproved) $completedSteps++;
-            if ($isPostDefence || $isApproved) $completedSteps++;
-            if (($hasPostDefenceSub && $ieDecision !== 'revision_required') || $isApproved) $completedSteps++;
-            if ($isApproved) $completedSteps++;
+            if ($requiresPostDefCorrection) {
+                if ($isPostDefence || $isApproved) $completedSteps++;
+                if (($hasPostDefenceSub && $ieDecision !== 'revision_required') || $isApproved) $completedSteps++;
+                if ($isApproved) $completedSteps++;
+            } else {
+                if ($isApproved) $completedSteps++;
+            }
         } else {
             if ($hasPpt) $completedSteps++;
             if ($isSupervisorApproved) $completedSteps++;
@@ -208,9 +236,135 @@
                     @endif
                 </div>
             </div>
-        @elseif($isInternalDefence)
-            {{-- Internal Defence: 6 Steps (including Post-Defence Correction Upload & Internal Examiner Approval) --}}
+        @elseif($isViva)
+            @php
+                $vivaStep1Done = ($vivaHasInitialDocs && $vivaHasPubs) || $isApproved;
+                $vivaStep4Done = in_array($vivaStage, ['awaiting_post_viva_corrections', 'awaiting_final_upload', 'completed'], true) || $isApproved;
+                $vivaStep5Done = $vivaFinalUnlocked || $isApproved;
+                $vivaStep6Done = $vivaHasFinalThesis || $isApproved;
+                $vivaBlockReason = !$isApproved ? $workflow->getEndSessionBlockReason($milestone) : null;
+                $vivaCanEndSession = auth()->user()->hasRole('Admin') && $hasSchedule && !$vivaBlockReason && !$isPostDefence && !$vivaFinalUnlocked && !$isApproved;
+            @endphp
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-6">
+                {{-- 1. Viva Thesis & Compulsory Scopus Papers --}}
+                <div class="p-5 rounded-2xl border transition-all {{ $vivaStep1Done ? 'bg-emerald-50/50 border-emerald-200' : 'bg-slate-50 border-slate-200' }} flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black {{ $vivaStep1Done ? 'bg-emerald-500 text-white' : 'bg-slate-200 text-slate-700' }}">1</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ $vivaStep1Done ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' }}">
+                                {{ $vivaStep1Done ? 'Verified' : 'Required' }}
+                            </span>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900">Thesis &amp; Scopus Papers</h4>
+                        <p class="text-xs text-slate-500 mt-1">
+                            Draft thesis PDF: <strong class="{{ $vivaHasInitialDocs ? 'text-emerald-700' : 'text-amber-700' }}">{{ $vivaHasInitialDocs ? 'Uploaded' : 'Pending' }}</strong><br>
+                            Scopus papers ({{ $vivaCompliantPubs }}/{{ $vivaRequiredPubs }} verified w/ all supervisors)
+                        </p>
+                    </div>
+                </div>
+
+                {{-- 2. Admin Plagiarism Check & Report Upload --}}
+                <div class="p-5 rounded-2xl border transition-all {{ ($vivaHasPlagiarism || $isApproved) ? 'bg-emerald-50/50 border-emerald-200' : ($vivaStep1Done ? 'bg-blue-50/50 border-blue-200' : 'bg-slate-50 border-slate-200') }} flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black {{ ($vivaHasPlagiarism || $isApproved) ? 'bg-emerald-500 text-white' : ($vivaStep1Done ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700') }}">2</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ ($vivaHasPlagiarism || $isApproved) ? 'bg-emerald-100 text-emerald-800' : ($vivaStep1Done ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-700') }}">
+                                {{ ($vivaHasPlagiarism || $isApproved) ? 'Uploaded' : ($vivaStep1Done ? 'Admin Action' : 'Waiting') }}
+                            </span>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900">Admin Plagiarism Check</h4>
+                        <p class="text-xs text-slate-500 mt-1">
+                            {{ ($vivaHasPlagiarism || $isApproved) ? 'Official plagiarism check report & similarity index uploaded by Admin.' : 'Admin runs plagiarism screening and uploads the official report below.' }}
+                        </p>
+                    </div>
+                </div>
+
+                {{-- 3. External Examiner Assigned --}}
+                <div class="p-5 rounded-2xl border transition-all {{ ($vivaHasExaminer || $isApproved) ? 'bg-emerald-50/50 border-emerald-200' : ($vivaHasPlagiarism ? 'bg-blue-50/50 border-blue-200' : 'bg-slate-50 border-slate-200') }} flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black {{ ($vivaHasExaminer || $isApproved) ? 'bg-emerald-500 text-white' : ($vivaHasPlagiarism ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700') }}">3</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ ($vivaHasExaminer || $isApproved) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' }}">
+                                {{ ($vivaHasExaminer || $isApproved) ? 'Assigned' : 'Pending' }}
+                            </span>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900">External Examiner</h4>
+                        <p class="text-xs text-slate-500 mt-1">
+                            {{ $vivaExtExaminerName ?? 'Admin or Program Coordinator assigns External Examiner in sidebar.' }}
+                        </p>
+                    </div>
+                </div>
+
+                {{-- 4. Viva Schedule & External Evaluation --}}
+                <div class="p-5 rounded-2xl border transition-all {{ $vivaStep4Done ? 'bg-emerald-50/50 border-emerald-200' : ($hasSchedule ? 'bg-blue-50/50 border-blue-200' : 'bg-slate-50 border-slate-200') }} flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black {{ $vivaStep4Done ? 'bg-emerald-500 text-white' : ($hasSchedule ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700') }}">4</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ $vivaStep4Done ? 'bg-emerald-100 text-emerald-800' : ($hasSchedule ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-700') }}">
+                                {{ $vivaStep4Done ? 'Concluded' : ($isGraded ? ($isPass ? 'Evaluated: PASS' : 'Needs Review') : ($hasSchedule ? 'Scheduled' : 'Locked')) }}
+                            </span>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900">Viva Defence &amp; End Session</h4>
+                        <p class="text-xs text-slate-500 mt-1 mb-3">
+                            @if($vivaStep4Done)
+                                Viva defence concluded cleanly; transitioned to Post-Viva corrections.
+                            @elseif($hasSchedule)
+                                {{ $isGraded ? 'External Examiner evaluation recorded.' : 'Scheduled — awaiting External Examiner evaluation.' }}
+                            @else
+                                Admin schedules Viva once plagiarism report &amp; External Examiner are set.
+                            @endif
+                        </p>
+                    </div>
+                    @if($vivaCanEndSession)
+                        <form action="{{ route('milestones.end_presentation', $milestone) }}" method="POST">
+                            @csrf
+                            <button type="submit"
+                                data-confirm="Conclude Viva Voce defence for {{ addslashes($milestone->thesis->student->user?->name ?? 'Candidate') }}? Candidate will upload Post-Viva corrections for Internal Examiner approval."
+                                data-confirm-title="Conclude Viva Voce Session"
+                                data-confirm-type="success"
+                                data-confirm-btn="Conclude Viva Session"
+                                class="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer">
+                                <span>Conclude Viva Session</span>
+                            </button>
+                        </form>
+                    @endif
+                </div>
+
+                {{-- 5. Post-Viva Corrections & Internal Examiner Approval --}}
+                <div class="p-5 rounded-2xl border transition-all {{ $vivaStep5Done ? 'bg-emerald-50/50 border-emerald-200' : ($isPostDefence ? 'bg-purple-50/60 border-purple-200' : 'bg-slate-50 border-slate-200') }} flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black {{ $vivaStep5Done ? 'bg-emerald-500 text-white' : ($isPostDefence ? 'bg-purple-600 text-white' : 'bg-slate-200 text-slate-700') }}">5</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ $vivaStep5Done ? 'bg-emerald-100 text-emerald-800' : ($vivaHasPostSub && $vivaIeDecision !== 'revision_required' ? 'bg-purple-100 text-purple-800' : ($vivaIeDecision === 'revision_required' ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-700')) }}">
+                                {{ $vivaStep5Done ? 'Approved' : ($vivaHasPostSub && $vivaIeDecision !== 'revision_required' ? 'Awaiting IE' : ($vivaIeDecision === 'revision_required' ? 'Revision' : ($isPostDefence ? 'Upload Open' : 'Pending'))) }}
+                            </span>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900">Post-Viva Corrections</h4>
+                        <p class="text-xs text-slate-500 mt-1">
+                            {{ $vivaStep5Done ? 'Internal Examiner approved Post-Viva corrections.' : ($isPostDefence ? ($vivaHasPostSub ? 'Corrected thesis uploaded — Internal Examiner reviews & approves.' : 'Candidate must upload corrected thesis PDF.') : 'Unlocks after Viva defence session concludes.') }}
+                        </p>
+                    </div>
+                </div>
+
+                {{-- 6. Final Thesis Archival Upload --}}
+                <div class="p-5 rounded-2xl border transition-all {{ $vivaStep6Done ? 'bg-emerald-50/50 border-emerald-200' : ($vivaFinalUnlocked ? 'bg-indigo-50/60 border-indigo-200' : 'bg-slate-50 border-slate-200') }} flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-3">
+                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black {{ $vivaStep6Done ? 'bg-emerald-500 text-white' : ($vivaFinalUnlocked ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-700') }}">6</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ $vivaStep6Done ? 'bg-emerald-100 text-emerald-800' : ($vivaFinalUnlocked ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-700') }}">
+                                {{ $vivaStep6Done ? 'Archived' : ($vivaFinalUnlocked ? 'Upload Open' : 'Locked') }}
+                            </span>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900">Final Archival &amp; Repository</h4>
+                        <p class="text-xs text-slate-500 mt-1">
+                            {{ $vivaStep6Done ? 'Final thesis & published papers archived permanently on ACETEL Scholar.' : ($vivaFinalUnlocked ? 'Candidate must upload Final Thesis Version + Title & Abstract below to graduate.' : 'Unlocks once Internal Examiner approves Post-Viva corrections.') }}
+                        </p>
+                    </div>
+                </div>
+            </div>
+        @elseif($isInternalDefence)
+            {{-- Internal Defence: 6 Steps for PhD (with Post-Defence Corrections) or 4 Steps for MSc (Direct Advance) --}}
+            <div class="grid grid-cols-1 md:grid-cols-2 {{ $requiresPostDefCorrection ? 'lg:grid-cols-3' : 'lg:grid-cols-4' }} gap-4 pt-6">
                 {{-- Step 1: Pre-Defence Manuscript Upload --}}
                 @php
                     $preDefSub = $milestone->submissions->whereIn('type', ['manuscript', 'file'])->sortByDesc('created_at')->first()
@@ -380,8 +534,12 @@
                         </div>
                         <h4 class="text-sm font-bold text-slate-900">4. End Presentation Session</h4>
                         <p class="text-xs text-slate-500 mt-1 mb-3">
-                            @if($isPostDefence || $isApproved)
+                            @if($isApproved && !$requiresPostDefCorrection)
+                                Presentation session ended by Admin. MSc candidate passed and advanced directly to {{ $nextDestination }}.
+                            @elseif($isPostDefence || $isApproved)
                                 Presentation session ended by Admin. Candidate entered Post-Defence Correction stage.
+                            @elseif(!$requiresPostDefCorrection)
+                                Admin ends the presentation session after PASS grade to immediately advance this MSc candidate to {{ $nextDestination }} (no post-defence correction re-upload required).
                             @else
                                 Admin ends the presentation session after PASS grade to unlock post-defence corrections.
                             @endif
@@ -393,10 +551,10 @@
                             <form action="{{ route('milestones.end_presentation', $milestone) }}" method="POST">
                                 @csrf
                                 <button type="submit" 
-                                    data-confirm="Are you sure you want to end the internal defence presentation session for {{ addslashes($milestone->thesis->student->user->name) }}? {{ $isFail ? 'The candidate received a FAIL grade and will repeat this milestone.' : 'The candidate will enter the Post-Defence Correction stage and must upload their corrected thesis for Internal Examiner approval before moving to Viva.' }}"
+                                    data-confirm="Are you sure you want to end the internal defence presentation session for {{ addslashes($milestone->thesis->student->user->name) }}? {{ $isFail ? 'The candidate received a FAIL grade and will repeat this milestone.' : ($requiresPostDefCorrection ? 'The candidate will enter the Post-Defence Correction stage and must upload their corrected thesis for Internal Examiner approval before moving to Viva.' : 'Since this is an MSc candidate, they will proceed immediately to ' . $nextDestination . ' without re-uploading corrections.') }}"
                                     data-confirm-title="End Internal Defence Presentation"
                                     data-confirm-type="{{ $isFail ? 'danger' : 'success' }}"
-                                    data-confirm-btn="{{ $isFail ? 'End & Repeat Milestone' : 'End Presentation & Request Corrections' }}"
+                                    data-confirm-btn="{{ $isFail ? 'End & Repeat Milestone' : ($requiresPostDefCorrection ? 'End Presentation & Request Corrections' : 'End Presentation & Advance Candidate') }}"
                                     class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 {{ $isFail ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/30' : 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/30' }} text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all shadow-md active:scale-95 cursor-pointer">
                                     <svg class="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                                     <span>{{ $isFail ? 'Repeat Milestone' : 'End Presentation' }}</span>
@@ -413,6 +571,7 @@
                     @endif
                 </div>
 
+                @if($requiresPostDefCorrection)
                 {{-- Step 5: Post-Defence Corrected Thesis Upload --}}
                 @php
                     $step5Completed = ($hasPostDefenceSub && $ieDecision !== 'revision_required') || $isApproved;
@@ -496,6 +655,7 @@
                         </form>
                     @endif
                 </div>
+                @endif
             </div>
         @else
             {{-- Proposal Defence / Progress Report 1 / Progress Report 2: 5 Steps --}}

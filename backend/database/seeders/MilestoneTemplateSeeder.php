@@ -103,16 +103,16 @@ class MilestoneTemplateSeeder extends Seeder
                 'order' => 7,
                 'requires_submission' => true,
                 'submission_type' => ['file', 'publications'],
-                'submission_requires_approval' => true,
-                'submission_approver_roles' => ['Program Coordinator'],
+                'submission_requires_approval' => false,
+                'submission_approver_roles' => null,
                 'requires_approval' => true,
                 'required_approvers' => ['Program Coordinator', 'External Examiner', 'Director'],
                 'allow_defence_date' => true,
                 'defence_type' => 'external',
-                'defence_date_role' => 'Director',
+                'defence_date_role' => 'Admin',
                 'show_external_examiner_assignment' => true,
                 'is_final_archival' => true,
-                'description' => 'Student uploads thesis and publications. External examiner assignment and Final Viva.'
+                'description' => 'Student submits thesis manuscript and compulsory Scopus-indexed co-authored paper(s). Admin performs plagiarism audit, External Examiner is assigned, Admin schedules Viva defence, student uploads post-Viva corrections for Internal Examiner approval, and uploads final thesis for permanent repository archival.'
             ],
         ];
 

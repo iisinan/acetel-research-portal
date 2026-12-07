@@ -170,7 +170,7 @@ class MilestoneController extends Controller
             'remarks' => 'nullable|string|max:2000',
         ]);
 
-        // When Internal Examiner (or Admin) accepts the post-defence corrected thesis for internal defence, approve the milestone and advance to Viva Voce!
+        // When Internal Examiner (or Admin) accepts the post-defence corrected thesis for Internal Defence OR Viva:
         if ($isPostDefenceStage && ($isAssignedInternalExaminer || $user->hasRole('Admin'))) {
             $postDefenceSub = $workflowService->getPostDefenceSubmission($milestone);
             if (!$postDefenceSub) {
@@ -205,19 +205,41 @@ class MilestoneController extends Controller
                 'remarks' => $request->input('remarks'),
                 'reviewed_at' => now()->toDateTimeString(),
             ];
-            $milestone->approvals = $approvals;
-            $milestone->status = 'approved';
-            $milestone->approved_at = now();
-            $milestone->date_approved_at = now();
-            $milestone->save();
 
-            // Advance candidate to next milestone (Milestone 7: Viva)
-            $workflowService->afterApproval($milestone);
+            if ($workflowService->isViva($milestone)) {
+                // On Viva, approving corrections unlocks the Final Thesis Archival upload step rather than closing Viva immediately
+                $approvals['viva_final_upload_unlocked'] = true;
+                $approvals['viva_final_upload_unlocked_at'] = now()->toDateTimeString();
+                $milestone->approvals = $approvals;
+                $milestone->status = 'in_progress';
+                $milestone->remark = 'Post-Viva corrected thesis approved by Internal Examiner. Candidate must now upload the Final Version of the Thesis for permanent repository archival.';
+                $milestone->save();
 
-            $workflowService->notifyPostDefenceReviewOutcome($milestone, $user, 'approved', $request->input('remarks'));
-            $workflowService->notifyUpdate($milestone, "{$approverRole} {$user->name} officially approved the post-defence corrected thesis for: {$milestone->template->name}. Candidate advanced to Viva Voce.");
+                if ($milestone->thesis?->student?->user_id) {
+                    \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $milestone->thesis->student->user_id);
+                }
+                \Illuminate\Support\Facades\Cache::forget('admin_dashboard_m9_alerts');
 
-            $msg = 'Corrected thesis approved successfully. Candidate has been officially cleared and advanced to Milestone 7 (Viva Voce).';
+                $workflowService->notifyPostDefenceReviewOutcome($milestone, $user, 'approved', $request->input('remarks'));
+                $workflowService->notifyUpdate($milestone, "{$approverRole} {$user->name} approved the corrected Viva thesis for: {$milestone->template->name}. Candidate must now upload the Final Thesis version.");
+
+                $msg = 'Corrected Viva thesis approved. Candidate has been notified to upload the Final Version of the thesis for permanent repository archival.';
+            } else {
+                $milestone->approvals = $approvals;
+                $milestone->status = 'approved';
+                $milestone->approved_at = now();
+                $milestone->date_approved_at = now();
+                $milestone->save();
+
+                // Advance candidate to next milestone (Milestone 7: Viva)
+                $workflowService->afterApproval($milestone);
+
+                $workflowService->notifyPostDefenceReviewOutcome($milestone, $user, 'approved', $request->input('remarks'));
+                $workflowService->notifyUpdate($milestone, "{$approverRole} {$user->name} officially approved the post-defence corrected thesis for: {$milestone->template->name}. Candidate advanced to Viva Voce.");
+
+                $msg = 'Corrected thesis approved successfully. Candidate has been officially cleared and advanced to Milestone 7 (Viva Voce).';
+            }
+
             if (str_contains((string) url()->previous(), '/milestones')) {
                 return redirect()->route('milestones.index', [
                     'thesis_id' => $milestone->thesis_project_id,
@@ -510,11 +532,22 @@ class MilestoneController extends Controller
         }
 
         if ($isInternalDefence) {
-            // Internal defence: Conclude presentation session and transition candidate to post-defence corrections!
-            // Candidate must upload corrected thesis, which must be approved by the Internal Examiner to advance.
+            $requiresPostDefenceCorrection = $workflow->requiresPostDefenceCorrection($milestone);
             $workflow->concludeInternalDefencePresentation($milestone, $user);
 
-            $successMsg = "Internal defence presentation session concluded for {$studentName}. Candidate transitioned to Post-Defence Correction stage and notified to upload corrected thesis for Internal Examiner review.";
+            $successMsg = $requiresPostDefenceCorrection
+                ? "Internal defence presentation session concluded for {$studentName}. Candidate transitioned to Post-Defence Correction stage and notified to upload corrected thesis for Internal Examiner review."
+                : "Internal defence presentation ended for {$studentName} (MSc). Candidate passed and advanced directly to the next stage (Viva Voce) without post-defence correction re-upload.";
+            if ($request->expectsJson()) {
+                return response()->json(['success' => true, 'message' => $successMsg]);
+            }
+            return back()->with('success', $successMsg);
+        }
+
+        if ($workflow->isViva($milestone)) {
+            $workflow->concludeVivaPresentation($milestone, $user);
+
+            $successMsg = "Viva defence presentation session concluded for {$studentName}. Candidate transitioned to Post-Viva Correction stage and notified to upload corrected thesis for Internal Examiner review.";
             if ($request->expectsJson()) {
                 return response()->json(['success' => true, 'message' => $successMsg]);
             }
@@ -642,11 +675,21 @@ class MilestoneController extends Controller
 
         $workflowService = app(\App\Services\MilestoneWorkflowService::class);
         $isInternalDefence = $workflowService->isInternalDefence($milestone);
+        $isViva = $workflowService->isViva($milestone);
         $isPostDefenceStage = $workflowService->isPostDefencePhase($milestone);
+        $vivaStage = $isViva ? $workflowService->getVivaStage($milestone) : null;
+        $isVivaFinalUpload = $isViva && $vivaStage === 'awaiting_final_upload';
+        $isVivaInitial = $isViva && !$isPostDefenceStage && !$isVivaFinalUpload;
+
+        if ($isVivaFinalUpload && !$workflowService->hasCompliantVivaPublications($milestone)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'publications' => 'Required Scopus-indexed co-authored publications must be on record before submitting the final thesis version.',
+            ]);
+        }
 
         if (in_array('ppt', $subTypes) && in_array('file', $subTypes)) {
-            $requirePpt = !$hasPptSub && !$request->hasFile('file') && !$isPostDefenceStage;
-            $requireFile = (!$hasFileSub && !$request->hasFile('ppt')) || $isPostDefenceStage;
+            $requirePpt = !$hasPptSub && !$request->hasFile('file') && !$isPostDefenceStage && !$isVivaFinalUpload;
+            $requireFile = (!$hasFileSub && !$request->hasFile('ppt')) || $isPostDefenceStage || $isVivaFinalUpload;
             $rules['ppt'] = [($requirePpt ? 'required' : 'nullable'), 'file', 'mimes:pdf', 'max:51200'];
             $rules['file'] = [($requireFile ? 'required' : 'nullable'), 'file', 'mimes:pdf', 'max:51200'];
         } else {
@@ -654,7 +697,7 @@ class MilestoneController extends Controller
                 $rules['ppt'] = [($hasPptSub ? 'nullable' : 'required'), 'file', 'mimes:pdf', 'max:51200'];
             }
             if (in_array('file', $subTypes)) {
-                $requireFile = !$hasFileSub || $isPostDefenceStage;
+                $requireFile = !$hasFileSub || $isPostDefenceStage || $isVivaFinalUpload;
                 $rules['file'] = [($requireFile ? 'required' : 'nullable'), 'file', 'mimes:pdf', 'max:51200'];
             }
         }
@@ -679,7 +722,15 @@ class MilestoneController extends Controller
         // Parse structured publications input: publications[i][file], publications[i][title], publications[i][doi]
         $parsedPubs = [];
         $verifiedPubData = [];
-        if (in_array('publication', $subTypes) || in_array('publications', $subTypes)) {
+        $seenDoisOnMilestone = $milestone->submissions()
+            ->where('type', 'publication')
+            ->whereNotNull('doi')
+            ->pluck('doi')
+            ->map(fn($d) => strtolower(trim((string) $d)))
+            ->filter()
+            ->all();
+
+        if (!$isPostDefenceStage && !$isVivaFinalUpload && (in_array('publication', $subTypes) || in_array('publications', $subTypes))) {
             $rawPubs = $request->input('publications', []);
             $rawPubFiles = $request->file('publications', []);
 
@@ -714,12 +765,9 @@ class MilestoneController extends Controller
                 }
             }
 
-            // Publication upload is optional for internal defence.
-            // If the candidate chooses to attach publications, we validate Scopus indexing and supervisor co-authorship.
-
             $scopusVerifier = app(\App\Services\ScopusVerificationService::class);
 
-            // For each submitted publication, validate file, title, DOI, Scopus indexing, and supervisor co-authorship
+            // For each submitted publication, validate file, title, DOI, Scopus indexing, and ALL assigned supervisors co-authorship
             foreach ($parsedPubs as $pIdx => $pubItem) {
                 $slotNum = $pIdx + 1;
                 if (empty($pubItem['file'])) {
@@ -748,7 +796,7 @@ class MilestoneController extends Controller
                     ]);
                 }
 
-                // Strict Scopus Indexing and Supervisor Co-authorship Verification
+                // Strict Scopus Indexing and ALL-Supervisors Co-authorship Verification
                 try {
                     $scopusInfo = $scopusVerifier->verify($pubItem['doi'], $assignedSupervisors);
                 } catch (\Throwable $e) {
@@ -767,33 +815,52 @@ class MilestoneController extends Controller
                 // Institutional Gate 1: ONLY Scopus-indexed publications are allowed!
                 if (empty($scopusInfo['is_scopus_indexed'])) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
-                        'publications' => "Institutional Requirement: Every publication for Internal Defence must be indexed in Scopus. Publication #{$slotNum} with DOI '{$pubItem['doi']}' is not indexed in Scopus. You cannot submit this milestone until all required publications are verified as Scopus-indexed."
+                        'publications' => "Institutional Requirement: Publication #{$slotNum} with DOI '{$pubItem['doi']}' is not indexed in Scopus. Only Scopus-indexed publications are accepted."
                     ]);
                 }
 
-                // Institutional Gate 2: Publication MUST include assigned supervisor as co-author!
-                if (!empty($assignedSupervisors) && empty($scopusInfo['has_supervisor_coauthor'])) {
+                // Institutional Gate 2: Publication MUST include ALL assigned supervisors as co-authors!
+                $hasAllSupervisors = !empty($scopusInfo['has_all_supervisors']) && !empty($scopusInfo['has_supervisor_coauthor']);
+                if (!empty($assignedSupervisors) && !$hasAllSupervisors) {
                     $supNamesStr = implode(', ', $assignedSupervisors);
+                    $missingStr = !empty($scopusInfo['missing_supervisors']) ? implode(', ', $scopusInfo['missing_supervisors']) : $supNamesStr;
                     $authNamesStr = !empty($scopusInfo['authors']) ? implode(', ', $scopusInfo['authors']) : 'None found in DOI registry';
                     throw \Illuminate\Validation\ValidationException::withMessages([
-                        'publications' => "Institutional Requirement: For a publication to be accepted, your assigned supervisor ({$supNamesStr}) must be an author. Publication #{$slotNum} authors ({$authNamesStr}) do not match any of your assigned supervisors. You cannot submit this milestone until your publication is co-authored with your supervisor."
+                        'publications' => "Institutional Requirement: Publication #{$slotNum} must list ALL of your assigned supervisors ({$supNamesStr}) as co-authors. Missing supervisor(s): {$missingStr}. Authors found: {$authNamesStr}."
                     ]);
                 }
+
+                $normalizedDoi = strtolower(trim((string) ($scopusInfo['doi'] ?? $pubItem['doi'])));
+                if (in_array($normalizedDoi, $seenDoisOnMilestone, true)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'publications' => "Publication #{$slotNum} uses a duplicate DOI ({$normalizedDoi}) that has already been added."
+                    ]);
+                }
+                $seenDoisOnMilestone[] = $normalizedDoi;
 
                 $verifiedPubData[] = [
                     'file' => $pubItem['file'],
                     'title' => !empty($pubItem['title']) ? $pubItem['title'] : ($scopusInfo['title'] ?? 'Institutional Publication'),
                     'doi' => $scopusInfo['doi'] ?? $pubItem['doi'],
                     'is_scopus_indexed' => true,
-                    'has_supervisor_coauthor' => $scopusInfo['has_supervisor_coauthor'] ?? false,
-                    'matched_supervisor_name' => $scopusInfo['matched_supervisor_name'] ?? null,
+                    'has_supervisor_coauthor' => true,
+                    'matched_supervisor_name' => $scopusInfo['matched_supervisor_name'] ?? implode(', ', $assignedSupervisors),
                     'publication_authors' => $scopusInfo['authors'] ?? [],
                     'scopus_data' => $scopusInfo['scopus_data'] ?? null,
                 ];
             }
+
+            // On Viva, Scopus-indexed publication upload is COMPULSORY (MSc >= 1, PhD >= 2)
+            if ($isViva && ($existingCompliantPubsCount + count($verifiedPubData)) < $requiredPubsCount) {
+                $degreeLabel = $isPhd ? 'PhD' : 'MSc';
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'publications' => "Compulsory Viva Requirement: {$degreeLabel} candidates must submit at least {$requiredPubsCount} Scopus-indexed paper(s) co-authored with all assigned supervisors before submitting for Viva (currently have " . ($existingCompliantPubsCount + count($verifiedPubData)) . " of {$requiredPubsCount})."
+                ]);
+            }
         }
 
-        if ($isFinalArchival) {
+        $requireArchivalMetadata = $isViva ? $isVivaFinalUpload : $isFinalArchival;
+        if ($requireArchivalMetadata) {
             $rules['title'] = 'required|string|max:500';
             $rules['abstract'] = 'required|string|max:5000';
             $rules['keywords'] = 'nullable|string|max:500';
@@ -813,7 +880,7 @@ class MilestoneController extends Controller
             throw $e;
         }
 
-        if ($isFinalArchival) {
+        if ($requireArchivalMetadata) {
             $milestone->thesis->update([
                 'title' => $request->title,
                 'abstract' => $request->abstract,
@@ -841,33 +908,40 @@ class MilestoneController extends Controller
             ]);
         }
 
-        // Handle Manuscript
+        // Handle Manuscript or Final Archival Thesis
         $createdManuscriptSub = null;
         if (in_array('file', $subTypes) && $request->hasFile('file')) {
             $file = $request->file('file');
-            $path = $this->storeSubmissionFile($file, 'submissions/' . $milestone->thesis_project_id);
+            $subDirectory = $isVivaFinalUpload
+                ? 'submissions/' . $milestone->thesis_project_id . '/final_thesis'
+                : 'submissions/' . $milestone->thesis_project_id;
+            $path = $this->storeSubmissionFile($file, $subDirectory);
 
+            $submissionType = $isVivaFinalUpload ? 'final_thesis' : 'manuscript';
             $submission = $milestone->submissions()->create([
                 'submitted_by' => Auth::id(),
-                'type' => 'manuscript',
+                'type' => $submissionType,
                 'file_url' => $path,
                 'file_meta' => [
                     'original_name' => $file->getClientOriginalName(),
                     'mime_type' => $file->getMimeType(),
                     'size' => $file->getSize(),
+                    'is_final_archival_copy' => $isVivaFinalUpload,
                 ],
                 'checksum' => md5_file($file->getRealPath()),
-                'description' => $request->description ?: ($isPostDefenceStage ? 'Post-Defence Corrected Thesis Manuscript' : null),
-                'version' => $milestone->submissions()->where('type', 'manuscript')->count() + 1,
+                'description' => $request->description ?: ($isVivaFinalUpload ? 'Final Approved Thesis Version (Permanent Archival Copy)' : ($isPostDefenceStage ? 'Post-Defence Corrected Thesis Manuscript' : null)),
+                'version' => $milestone->submissions()->where('type', $submissionType)->count() + 1,
             ]);
             $createdManuscriptSub = $submission;
 
-            // Automate Plagiarism Analysis (Turnitin Integration)
-            try {
-                $plagiarismData = (new \App\Services\TurnitinService())->checkPlagiarism($path);
-                $submission->update(['plagiarism_data' => $plagiarismData]);
-            } catch (\Exception $e) {
-                \Illuminate\Support\Facades\Log::error('Plagiarism check failed: ' . $e->getMessage());
+            // Skip simulated Turnitin stub on Viva (Admin performs & uploads genuine plagiarism report on Viva) and Final Archival
+            if (!$isViva && !$isVivaFinalUpload) {
+                try {
+                    $plagiarismData = (new \App\Services\TurnitinService())->checkPlagiarism($path);
+                    $submission->update(['plagiarism_data' => $plagiarismData]);
+                } catch (\Exception $e) {
+                    \Illuminate\Support\Facades\Log::error('Plagiarism check failed: ' . $e->getMessage());
+                }
             }
         }
 
@@ -912,7 +986,7 @@ class MilestoneController extends Controller
         // Determine if auto-approval is needed
         $status = 'submitted';
         $approvedAt = null;
-        if (!$milestone->template->requires_approval) {
+        if (!$milestone->template->requires_approval || $isVivaFinalUpload) {
             $status = 'approved';
             $approvedAt = now();
         }
@@ -924,7 +998,18 @@ class MilestoneController extends Controller
             'approved_at' => $approvedAt,
         ]);
 
-        $workflowService = app(\App\Services\MilestoneWorkflowService::class);
+        if ($isVivaFinalUpload && $createdManuscriptSub) {
+            $approvals = $milestone->approvals ?? [];
+            $approvals['final_archival'] = [
+                'final_submission_id' => $createdManuscriptSub->id,
+                'archived_at' => now()->toDateTimeString(),
+                'archived_by' => Auth::id(),
+            ];
+            $milestone->update([
+                'approvals' => $approvals,
+                'remark' => 'Final Thesis Version uploaded and permanently archived on Digital Repository & ACETEL Scholar.',
+            ]);
+        }
 
         if ($isPostDefenceStage && $createdManuscriptSub) {
             $approvals = $milestone->approvals ?? [];
@@ -936,7 +1021,7 @@ class MilestoneController extends Controller
             }
             $milestone->approvals = $approvals;
             $milestone->save();
-        } else {
+        } elseif (!$isVivaFinalUpload && !$isViva) {
             // Multi-supervisor re-upload policy:
             // Standing approvals are preserved; rejecting supervisors are set to pending re-review.
             $workflowService->handleStudentReUpload($milestone);
@@ -944,6 +1029,12 @@ class MilestoneController extends Controller
 
         if ($status === 'approved') {
             $workflowService->afterApproval($milestone);
+            if ($isVivaFinalUpload) {
+                $workflowService->notifyUpdate(
+                    $milestone,
+                    Auth::user()->name . " uploaded the Final Thesis Version. Published permanently to ACETEL Scholar & Digital Repository."
+                );
+            }
         }
 
         // Check if Supervisors Assigned milestone is now eligible to auto-advance
@@ -961,6 +1052,10 @@ class MilestoneController extends Controller
                 $createdManuscriptSub ?? null,
                 $request->input('description')
             );
+        } elseif ($isVivaInitial) {
+            // Notify Admins immediately to perform plagiarism check & oversee Viva scheduling
+            $workflowService->notifyAdminsOfVivaSubmission($milestone, Auth::user());
+            \Illuminate\Support\Facades\Cache::forget('admin_dashboard_m9_alerts');
         } else {
             // Dispatch Real-time events to supervisors and coordinators
             $recipients = collect();
@@ -1447,9 +1542,31 @@ class MilestoneController extends Controller
             'meeting_link' => 'nullable|url|max:500',
         ]);
 
+        $workflowService = app(\App\Services\MilestoneWorkflowService::class);
+        if ($workflowService->isViva($milestone) && !Auth::user()->hasRole('Admin')) {
+            abort(403, 'Unauthorized: Only an Administrator can schedule Viva Voce defence.');
+        }
+
         if (!Auth::user()->hasAnyRole(['Admin', 'Director'])) {
             \Illuminate\Support\Facades\Log::warning("Unauthorized attempt to set defence date by: " . Auth::user()->name);
             abort(403, 'Unauthorized: Only administrators can schedule presentations.');
+        }
+
+        if ($workflowService->isViva($milestone)) {
+            $blockScheduleError = null;
+            if (!$workflowService->hasUploadedPresentation($milestone) || !$workflowService->hasCompliantVivaPublications($milestone)) {
+                $blockScheduleError = 'Candidate must upload their Viva thesis manuscript and compulsory Scopus-indexed co-authored publication(s) before scheduling Viva.';
+            } elseif (!$workflowService->hasAdminPlagiarismUpload($milestone)) {
+                $blockScheduleError = 'Admin must perform the plagiarism check and upload the plagiarism report before scheduling Viva defence.';
+            } elseif (empty($milestone->thesis?->external_examiner_profile_id)) {
+                $blockScheduleError = 'Admin or Program Coordinator must assign an External Examiner before scheduling Viva defence.';
+            }
+            if ($blockScheduleError) {
+                if ($request->wantsJson() || $request->ajax() || $request->expectsJson()) {
+                    return response()->json(['success' => false, 'message' => $blockScheduleError], 422);
+                }
+                return back()->with('error', $blockScheduleError);
+            }
         }
 
         $milestone->defence_date = $request->defence_date;
@@ -1469,6 +1586,8 @@ class MilestoneController extends Controller
             'proposal_defence' => 'proposal',
             'progress_report_1' => 'progress_report_1',
             'progress_report_2' => 'progress_report_2',
+            'internal_defence' => 'internal',
+            'viva' => 'external',
             default => null,
         };
 
@@ -1528,7 +1647,20 @@ class MilestoneController extends Controller
             }
 
             if ($type === 'internal') {
-                app(\App\Services\MilestoneWorkflowService::class)->syncInternalDefencePanel($event);
+                $workflowService->syncInternalDefencePanel($event);
+            }
+
+            if ($type === 'external' && $milestone->thesis?->externalExaminer?->user_id) {
+                \App\Models\PanelMember::updateOrCreate(
+                    [
+                        'defence_event_id' => $event->id,
+                        'user_id' => $milestone->thesis->externalExaminer->user_id,
+                    ],
+                    [
+                        'role' => 'examiner',
+                        'invitation_status' => 'accepted',
+                    ]
+                );
             }
         }
 
@@ -1667,14 +1799,97 @@ class MilestoneController extends Controller
             $data['report_path'] = $path;
             $data['similarity_score'] = $request->similarity_score;
             $data['status'] = 'certified';
+            $data['uploaded_by'] = $user->name;
+            $data['uploaded_at'] = now()->toDateTimeString();
             $manuscript->update(['plagiarism_data' => $data]);
         }
 
-        return response()->json([
-            'success' => true, 
-            'message' => 'Institutional Similarity Protocol Certified. Report has been added to the institutional record.',
-            'path' => $path
+        // 3. Persist certification stamp on milestone approvals and notify student/coordinator
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+        unset($approvals['plagiarism_revision_required']);
+        $approvals['plagiarism_certified'] = [
+            'submission_id' => $plagiarismSubmission->id,
+            'similarity_score' => $request->similarity_score,
+            'certified_by' => $user->id,
+            'certified_by_name' => $user->name,
+            'certified_at' => now()->toDateTimeString(),
+        ];
+        $milestone->approvals = $approvals;
+        if ($milestone->status === 'revision_required') {
+            $milestone->status = 'submitted';
+        }
+        $milestone->save();
+
+        if ($milestone->thesis?->student?->user_id) {
+            \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $milestone->thesis->student->user_id);
+        }
+        \Illuminate\Support\Facades\Cache::forget('admin_dashboard_m9_alerts');
+
+        app(\App\Services\MilestoneWorkflowService::class)->notifyUpdate(
+            $milestone,
+            "Plagiarism report uploaded by {$user->name} ({$request->similarity_score}% similarity) for {$milestone->template->name}."
+        );
+
+        if (request()->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Institutional Similarity Protocol Certified. Report has been added to the institutional record.',
+                'path' => $path
+            ]);
+        }
+
+        return back()->with('success', 'Plagiarism check report uploaded successfully (' . $request->similarity_score . '% similarity).');
+    }
+
+    /**
+     * Allow Admin to return a pre-Viva submission for similarity reduction before scheduling.
+     */
+    public function requestPlagiarismRevision(Request $request, \App\Models\StudentMilestone $milestone)
+    {
+        $user = \Illuminate\Support\Facades\Auth::user();
+        if (!$user || !$user->hasRole('Admin')) {
+            abort(403, 'Institutional authority required: Only Admin can request plagiarism revisions.');
+        }
+
+        $workflowService = app(\App\Services\MilestoneWorkflowService::class);
+        if (!$workflowService->isViva($milestone) || $workflowService->isPostDefencePhase($milestone) || $milestone->viva_final_upload_unlocked) {
+            return back()->with('error', 'Plagiarism revision requests apply only before the Viva Voce presentation.');
+        }
+
+        $request->validate([
+            'remarks' => 'required|string|max:2000',
         ]);
+
+        $approvals = $milestone->approvals ?? [];
+        if (is_string($approvals)) {
+            $approvals = json_decode($approvals, true) ?: [];
+        }
+        unset($approvals['plagiarism_certified']);
+        $approvals['plagiarism_revision_required'] = [
+            'user_id' => $user->id,
+            'user_name' => $user->name,
+            'remarks' => $request->input('remarks'),
+            'requested_at' => now()->toDateTimeString(),
+        ];
+        $milestone->approvals = $approvals;
+        $milestone->status = 'revision_required';
+        $milestone->remark = $request->input('remarks');
+        $milestone->save();
+
+        if ($milestone->thesis?->student?->user_id) {
+            \Illuminate\Support\Facades\Cache::forget('user_thesis_' . $milestone->thesis->student->user_id);
+        }
+        \Illuminate\Support\Facades\Cache::forget('admin_dashboard_m9_alerts');
+
+        $workflowService->notifyUpdate(
+            $milestone,
+            "Plagiarism Revision Required ({$milestone->template->name}): {$request->input('remarks')}"
+        );
+
+        return back()->with('success', 'Candidate has been notified to revise and re-upload their Viva thesis manuscript due to plagiarism screening feedback.');
     }
 
     /**
